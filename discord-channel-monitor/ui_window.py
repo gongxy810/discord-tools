@@ -1,0 +1,3642 @@
+import sys
+import json
+import os
+import re
+import threading
+import weakref
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from PyQt6.QtCore import QSize, QTime, Qt, QPoint, QPointF, QRect, QRectF, pyqtSignal, QObject, QTimer, QEvent, QUrl
+from PyQt6 import sip
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+from PyQt6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QScrollArea, QFrame, QPushButton, QLineEdit, QDialog,
+    QFormLayout, QGraphicsDropShadowEffect, QSlider, QCheckBox,
+    QSizeGrip, QSizePolicy, QComboBox, QSpinBox, QTimeEdit, QFileDialog, QGridLayout,
+    QGraphicsView, QGraphicsScene, QGraphicsPixmapItem
+)
+from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices
+
+from discord_listener import DiscordGatewayClient, extract_self_user, get_default_discord_token
+from market_timer import recent_trading_days
+from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
+from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_label, toasts_allowed
+from member_watch import DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
+from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
+from avatar_cache import AvatarDownloader, avatar_url
+from glass import (ACCENTS, BRAND_A, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
+                   UI_FONT_CSS, EdgeTab, GlassIconButton, StatusDot, accent_colors, accent_key, app_icon,
+                   app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss, icon_choice,
+                   paint_glass, pal, rgba as glass_rgba, scrollbar_qss, set_accent, set_icon_choice, theme_bus,
+                   ui_font)
+from favorites import FavoritesModel, normalize_favorites
+from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
+from shortcut_icons import update_shortcut_icons_async
+import win_glass
+
+CONFIG_PATH = os.path.expanduser("~/.dennis_tape_monitor_config.json")
+IMAGE_CACHE_DIR = IMAGE_DIR
+HISTORY_DB_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/history.sqlite3")
+NY_TZ = ZoneInfo("America/New_York")
+MIN_WINDOW_WIDTH = 410     # full "Discord Monitor" title + status dot + 7 header buttons (Segoe UI: ~409px)
+MIN_WINDOW_HEIGHT = 360
+DEFAULT_WINDOW_SIZE = (420, 640)
+# Pop-up stay time: minutes; 0 = stays until closed (×).
+TOAST_DURATION_PRESETS = [(1, "1 分钟"), (3, "3 分钟（默认）"), (5, "5 分钟"), (15, "15 分钟"), (0, "一直常驻")]
+DEFAULT_TOAST_MINUTES = 3
+
+
+def toast_duration_ms(cfg: dict) -> int:
+    """Auto-hide delay of the new-message pop-up in ms; 0 = persistent."""
+    try:
+        minutes = int(cfg.get("toast_duration", DEFAULT_TOAST_MINUTES))
+    except (TypeError, ValueError):
+        minutes = DEFAULT_TOAST_MINUTES
+    return max(0, minutes) * 60_000
+
+
+SETTINGS_MIN_SIZE = (520, 420)
+SETTINGS_DEFAULT_SIZE = (600, 760)
+
+
+def settings_size_from_config(cfg: dict) -> tuple:
+    """Remembered settings-dialog size, at least SETTINGS_MIN_SIZE."""
+    def pick(key, default, minimum):
+        try:
+            return max(minimum, int(cfg.get(key)))
+        except (TypeError, ValueError):
+            return default
+    return (pick("settings_width", SETTINGS_DEFAULT_SIZE[0], SETTINGS_MIN_SIZE[0]),
+            pick("settings_height", SETTINGS_DEFAULT_SIZE[1], SETTINGS_MIN_SIZE[1]))
+
+
+DEFAULT_FAVORITE_SLOTS = 5
+MAX_FAVORITE_SLOTS = 15
+RESIZE_MARGIN = 8          # px edge band that resizes the panel instead of moving it
+QWIDGETSIZE_MAX = 16777215
+
+
+def window_size_from_config(cfg: dict) -> tuple:
+    """Saved panel size (window_width/window_height, falling back to the legacy keys),
+    clamped to the minimum size. There is no maximum."""
+    def pick(new_key, old_key, default, minimum):
+        for key in (new_key, old_key):
+            try:
+                value = int(cfg.get(key))
+            except (TypeError, ValueError):
+                continue
+            return max(minimum, value)
+        return default
+    return (pick("window_width", "width", DEFAULT_WINDOW_SIZE[0], MIN_WINDOW_WIDTH),
+            pick("window_height", "height", DEFAULT_WINDOW_SIZE[1], MIN_WINDOW_HEIGHT))
+
+def parse_channel_ids(value) -> list:
+    """Normalize a channel group entered as IDs separated by spaces or commas."""
+    if isinstance(value, (list, tuple, set)):
+        parts = value
+    else:
+        parts = re.split(r'[,|;\s]+', str(value or ''))
+    ids = []
+    seen = set()
+    for part in parts:
+        channel_id = str(part).strip()
+        if channel_id.isdigit() and channel_id not in seen:
+            ids.append(channel_id)
+            seen.add(channel_id)
+    return ids
+
+def message_matches_keywords(message: dict, keywords: list) -> bool:
+    if not keywords:
+        return True
+    parts = [str(message.get("content") or "")]
+    for embed in message.get("embeds") or []:
+        if isinstance(embed, dict):
+            parts.extend([str(embed.get("title") or ""), str(embed.get("description") or "")])
+            for field in embed.get("fields") or []:
+                if isinstance(field, dict):
+                    parts.extend([str(field.get("name") or ""), str(field.get("value") or "")])
+    for attachment in message.get("attachments") or []:
+        if isinstance(attachment, dict):
+            parts.append(str(attachment.get("filename") or ""))
+    text = "\n".join(parts).upper()
+    return any(keyword.upper() in text for keyword in keywords)
+
+def custom_message_toast(message: dict, names=None) -> dict:
+    author_name = author_display(message)
+    guild_id = message.get("guild_id")
+    channel_id = message.get("channel_id", "")
+    if names is not None:
+        where = (names.guild_label(guild_id) + " · " if guild_id else "") + names.channel_label(channel_id)
+    else:
+        where = (f"服务器 {guild_id} · " if guild_id else "") + f"#{channel_id}"
+    content = str(message.get("content") or "").strip()
+    if not content:
+        for embed in message.get("embeds") or []:
+            if isinstance(embed, dict):
+                content = str(embed.get("description") or embed.get("title") or "").strip()
+                if content:
+                    break
+    return {
+        "source": "CUSTOM",
+        "channel_id": str(message.get("channel_id", "")),
+        "channel_name": where,
+        "accent": message.get("_accent") or "",
+        "author_name": author_name,
+        "content": content or ("发送了附件" if message.get("attachments") else "（无正文）"),
+        "attachments": message.get("attachments") or [],
+        "timestamp": message.get("timestamp"),
+    }
+
+def format_card_timestamps(ts_val) -> dict:
+    dt = None
+    if ts_val:
+        ts_str = str(ts_val).strip()
+        try:
+            dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+        except Exception:
+            try:
+                fmt = "%m-%d %H:%M:%S"
+                now_yr = datetime.now().year
+                dt_parsed = datetime.strptime(f"{now_yr}-{ts_str}", f"%Y-{fmt}")
+                dt = dt_parsed.replace(tzinfo=NY_TZ)
+            except Exception:
+                dt = None
+    if dt is None:
+        dt = datetime.now(timezone.utc)
+
+    ny_dt = dt.astimezone(NY_TZ)
+
+    return {
+        "ny_compact": ny_dt.strftime("%H:%M:%S"),
+        "ny_full": ny_dt.strftime("%m-%d %H:%M:%S"),
+        # Display format: always US Eastern (EST/EDT handled by zoneinfo), 24h clock.
+        "et_compact": ny_dt.strftime("%H:%M:%S") + " ET",
+        "et_full": ny_dt.strftime("%m-%d %H:%M:%S") + " ET",
+        "et_zone": ny_dt.strftime("%Z"),
+    }
+
+def load_config() -> dict:
+    default_token = get_default_discord_token()
+    cfg = {
+        "token": default_token,
+        "channel_id": "",
+        "channel_ids": "",
+        "filter_keyword": "",
+        "active_hours_enabled": True,
+        "active_start": DEFAULT_START,
+        "active_end": DEFAULT_END,
+        "quiet_hide_toast": True,
+        "toast_duration": DEFAULT_TOAST_MINUTES,
+        "watch_slots": DEFAULT_SLOT_COUNT,
+        "opacity": 0.92,
+        "theme": "dark",
+        "accent": DEFAULT_ACCENT,
+        "app_icon": DEFAULT_ICON,
+        "bg_image": "",
+        "bg_overlay": 55,
+        "favorite_channels": [],
+        "favorite_slots": 5,
+        "favorite_pins": {},
+        "favorite_unpinned": {},
+        "favorite_modes": {},
+        "favorite_section_mode": "all",
+        "dock_edge": "left",
+        "fixed_expanded": True,
+        "auto_hide": False,
+        "member_watches": normalize_watches([], DEFAULT_SLOT_COUNT),
+        "member_filter": "ALL",
+        "server_filter": "ALL",
+        "window_width": DEFAULT_WINDOW_SIZE[0],
+        "window_height": DEFAULT_WINDOW_SIZE[1]
+    }
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                user_cfg = json.load(f)
+                cfg.update(user_cfg)
+                if "channel_ids" not in user_cfg and user_cfg.get("additional_channels"):
+                    cfg["channel_ids"] = user_cfg["additional_channels"]
+                slots = max(1, min(MAX_SLOT_COUNT, int(cfg.get("watch_slots") or DEFAULT_SLOT_COUNT)))
+                cfg["watch_slots"] = slots
+                cfg["member_watches"] = normalize_watches(cfg.get("member_watches"), slots)
+                # Auto edge-hide is opt-in; old configs that never chose it stay expanded.
+                cfg["auto_hide"] = bool(user_cfg.get("auto_hide", False))
+                cfg["fixed_expanded"] = not cfg["auto_hide"]
+                cfg["window_width"], cfg["window_height"] = window_size_from_config(user_cfg)
+                # Old single-line "期权 Alert 频道 ID" setting becomes favourite channels.
+                cfg["favorite_channels"] = normalize_favorites(cfg.get("favorite_channels"),
+                                                               user_cfg.get("alert_channel_ids", ""))
+                if not cfg.get("token") and default_token:
+                    cfg["token"] = default_token
+        except Exception:
+            pass
+    return cfg
+
+def save_config(cfg: dict):
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+def round_avatar_pixmap(data: bytes, size: int = 30) -> QPixmap:
+    source = QPixmap()
+    if not isinstance(data, (bytes, bytearray)) or not source.loadFromData(bytes(data)):
+        return QPixmap()
+    source = source.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                           Qt.TransformationMode.SmoothTransformation)
+    result = QPixmap(size, size)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addEllipse(0, 0, size, size)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, source)
+    painter.end()
+    return result
+
+class HeaderAvatar(QWidget):
+    """Header identity: the logged-in account (round avatar or initial + status badge at the
+    bottom-right) when connected, otherwise the app icon (the separate status dot shows state)."""
+    SIZE = 28
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE + 2, self.SIZE + 2)
+        self.connected = False
+        self.avatar = None
+        self.initial = ""
+        self.badge_color = QColor(LIVE_GREEN)
+        self.app_pixmap = app_icon_pixmap(64)
+
+    @property
+    def shows_account(self) -> bool:
+        return self.connected
+
+    def configure(self, connected, avatar=None, initial="", badge_color=LIVE_GREEN):
+        self.connected = bool(connected)
+        self.avatar = avatar if avatar is not None and not avatar.isNull() else None
+        self.initial = (initial or "?")[:1].upper()
+        self.badge_color = QColor(badge_color)
+        self.update()
+
+    def refresh_icon(self):
+        self.app_pixmap = app_icon_pixmap(64)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        s = self.SIZE
+        rect = QRectF(1, 1, s, s)
+        if not self.connected:
+            icon = QRectF(3, 3, s - 4, s - 4)
+            painter.drawPixmap(icon, self.app_pixmap, QRectF(self.app_pixmap.rect()))
+            painter.end()
+            return
+        path = QPainterPath()
+        path.addEllipse(rect)
+        painter.save()
+        painter.setClipPath(path)
+        if self.avatar is not None:
+            painter.drawPixmap(rect, self.avatar, QRectF(self.avatar.rect()))
+        else:
+            painter.fillPath(path, QColor(accent_colors()[0]))
+            painter.setPen(QColor("#FFFFFF"))
+            f = painter.font()
+            f.setPixelSize(13)
+            f.setBold(True)
+            painter.setFont(f)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.initial)
+        painter.restore()
+        # fine highlight ring
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(255, 255, 255, 110), 1.0))
+        painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+        # Discord-style presence badge at the bottom-right, with a cut-out ring
+        r = 4.5
+        c = QPointF(1 + s - r, 1 + s - r)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0))
+        painter.drawEllipse(c, r + 1.8, r + 1.8)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        painter.setBrush(self.badge_color)
+        painter.drawEllipse(c, r, r)
+        painter.end()
+
+
+
+def rounded_icon_pixmap(data: bytes, size: int = 16, radius: float = 4.0) -> QPixmap:
+    source = QPixmap()
+    if not isinstance(data, (bytes, bytearray)) or not source.loadFromData(bytes(data)):
+        return QPixmap()
+    scale = 2  # draw at 2x for crisp edges on HiDPI
+    source = source.scaled(size * scale, size * scale, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                           Qt.TransformationMode.SmoothTransformation)
+    result = QPixmap(size * scale, size * scale)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, size * scale, size * scale), radius * scale, radius * scale)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, source)
+    painter.end()
+    result.setDevicePixelRatio(scale)
+    return result
+
+
+def guild_placeholder_pixmap(guild_id: str, name: str, size: int = 16) -> QPixmap:
+    import zlib
+    colors = ["#5865F2", "#3BA55D", "#FAA61A", "#ED4245", "#EB459E", "#7C5CFF", "#0EA5E9", "#14B8A6"]
+    color = QColor(colors[zlib.crc32(str(guild_id).encode()) % len(colors)])
+    scale = 2
+    result = QPixmap(size * scale, size * scale)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+    painter.drawRoundedRect(QRectF(0, 0, size * scale, size * scale), 4 * scale, 4 * scale)
+    painter.setPen(QColor("#FFFFFF"))
+    font = ui_font(size * 0.5, QFont.Weight.Bold)
+    font.setPixelSize(int(size * scale * 0.58))
+    painter.setFont(font)
+    initial = (str(name or "").strip()[:1] or "#").upper()
+    painter.drawText(QRectF(0, 0, size * scale, size * scale), Qt.AlignmentFlag.AlignCenter, initial)
+    painter.end()
+    result.setDevicePixelRatio(scale)
+    return result
+
+
+def shrinkable(label: QLabel) -> QLabel:
+    """Wrapped text: may narrow with the panel (wraps) but still takes all free width.
+    (Expanding, not Ignored: Ignored let layouts squeeze labels down to 1-2px.)"""
+    label.setSizePolicy(QSizePolicy.Policy.Expanding, label.sizePolicy().verticalPolicy())
+    label.setMinimumWidth(1)
+    return label
+
+
+class ElidedLabel(QLabel):
+    """Single-line label that takes the free width (Expanding, stretch 1), keeps at least
+    `min_chars` characters visible, and only elides with "…" when space really runs out."""
+
+    def __init__(self, text="", parent=None, min_chars=6):
+        super().__init__(parent)
+        self._full = ""
+        self.min_chars = min_chars
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def setText(self, text):
+        self._full = str(text or "")
+        super().setText(self._full)
+        self.updateGeometry()
+
+    def full_text(self):
+        return self._full
+
+    def _text_width(self, text):
+        return self.fontMetrics().horizontalAdvance(text) + 4
+
+    def sizeHint(self):
+        return QSize(self._text_width(self._full), super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        keep = self._full if len(self._full) <= self.min_chars else self._full[:self.min_chars] + "…"
+        return QSize(self._text_width(keep), super().minimumSizeHint().height())
+
+    def elided_text(self):
+        return self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(1, self.width() - 2))
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        self.style().drawItemText(painter, self.contentsRect(),
+                                  int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), self.palette(),
+                                  self.isEnabled(), self.elided_text(), self.foregroundRole())
+        painter.end()
+
+
+def _rgba(hex_color: str, alpha: float) -> str:
+    c = QColor(hex_color)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
+
+
+class Bridge(QObject):
+    names_updated = pyqtSignal()
+    avatar_ready = pyqtSignal(str, bytes)
+    new_signal = pyqtSignal(dict)
+    status_update = pyqtSignal(str)
+    connection_status = pyqtSignal(int, str)
+    history_ready = pyqtSignal(int, int, bool, str)
+    image_ready = pyqtSignal(str, bool)
+    self_user_ready = pyqtSignal(dict)
+
+
+class EdgeResizeMixin:
+    """8-direction edge/corner resizing for frameless top-level widgets: resize cursors on
+    hover, native `startSystemResize` (smooth, blur-friendly) with a manual fallback."""
+
+    def _init_edge_resize(self):
+        self._resize_edges = Qt.Edge(0)
+        self._resize_start_geo = QRect()
+        self._resize_start_pos = QPoint()
+        self.setMouseTracking(True)
+
+    def resize_edges_at(self, pos) -> Qt.Edge:
+        """Window edges under a point in window coordinates (empty = content area)."""
+        edges = Qt.Edge(0)
+        if getattr(self, "_compact", False):
+            return edges
+        m = RESIZE_MARGIN
+        x, y, w, h = pos.x(), pos.y(), self.width(), self.height()
+        if x < m:
+            edges |= Qt.Edge.LeftEdge
+        elif x >= w - m:
+            edges |= Qt.Edge.RightEdge
+        if y < m:
+            edges |= Qt.Edge.TopEdge
+        elif y >= h - m:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    @staticmethod
+    def cursor_for_edges(edges) -> Qt.CursorShape:
+        left, right = bool(edges & Qt.Edge.LeftEdge), bool(edges & Qt.Edge.RightEdge)
+        top, bottom = bool(edges & Qt.Edge.TopEdge), bool(edges & Qt.Edge.BottomEdge)
+        if (top and left) or (bottom and right):
+            return Qt.CursorShape.SizeFDiagCursor
+        if (top and right) or (bottom and left):
+            return Qt.CursorShape.SizeBDiagCursor
+        if left or right:
+            return Qt.CursorShape.SizeHorCursor
+        if top or bottom:
+            return Qt.CursorShape.SizeVerCursor
+        return Qt.CursorShape.ArrowCursor
+
+    def _update_resize_cursor(self, pos):
+        edges = self.resize_edges_at(pos)
+        if edges:
+            self.setCursor(self.cursor_for_edges(edges))
+        else:
+            self.unsetCursor()
+
+    def start_resize(self, edges, global_pos) -> bool:
+        """Native resize via the platform (smooth, blur-friendly); manual fallback otherwise."""
+        handle = self.windowHandle()
+        try:
+            if handle is not None and handle.startSystemResize(edges):
+                return True
+        except Exception:
+            pass
+        self._resize_edges = edges
+        self._resize_start_geo = QRect(self.geometry())
+        self._resize_start_pos = QPoint(global_pos)
+        return False
+
+    def manual_resize_geometry(self, global_pos) -> QRect:
+        geo = QRect(self._resize_start_geo)
+        d = global_pos - self._resize_start_pos
+        min_w, min_h = self.minimumWidth(), self.minimumHeight()
+        if self._resize_edges & Qt.Edge.LeftEdge:
+            geo.setLeft(min(geo.left() + d.x(), geo.right() - min_w + 1))
+        if self._resize_edges & Qt.Edge.RightEdge:
+            geo.setRight(max(geo.right() + d.x(), geo.left() + min_w - 1))
+        if self._resize_edges & Qt.Edge.TopEdge:
+            geo.setTop(min(geo.top() + d.y(), geo.bottom() - min_h + 1))
+        if self._resize_edges & Qt.Edge.BottomEdge:
+            geo.setBottom(max(geo.bottom() + d.y(), geo.top() + min_h - 1))
+        return geo
+
+
+class SettingsDialog(EdgeResizeMixin, QDialog):
+    def __init__(self, parent=None, config=None):
+        super().__init__(parent)
+        self.setWindowTitle("Discord 频道监控配置")
+        # Freely resizable (8 edges/corners); size remembered as settings_width/height.
+        self._init_edge_resize()
+        self.setMinimumSize(SETTINGS_MIN_SIZE[0], SETTINGS_MIN_SIZE[1])
+        # Frameless glass dialog (live blur on Windows); dragged by its title row.
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self.config = config or {}
+        self._drag_offset = None
+
+        self.theme = self.config.get("theme", "dark")
+        self.setWindowIcon(app_icon())
+        self.setStyleSheet(dialog_qss(self.theme))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 16, 22, 20)
+        layout.setSpacing(14)
+
+        title_row = QHBoxLayout()
+        title_icon = QLabel()
+        title_icon.setPixmap(app_icon_pixmap(40).scaled(20, 20, Qt.AspectRatioMode.KeepAspectRatio,
+                                                        Qt.TransformationMode.SmoothTransformation))
+        title_label = QLabel("设置")
+        title_label.setStyleSheet(f"font-family: {UI_FONT_CSS}; font-size: 15px; font-weight: 600;")
+        self.close_button = close_button = GlassIconButton("close", "×", "关闭", theme=self.theme, size=24)
+        close_button.clicked.connect(self.reject)
+        title_row.addWidget(title_icon)
+        title_row.addWidget(title_label)
+        title_row.addStretch()
+        title_row.addWidget(close_button)
+        layout.addLayout(title_row)
+
+        form = QFormLayout()
+        form.setSpacing(12)
+
+        self.token_input = QLineEdit(self.config.get("token", ""))
+        self.token_input.setPlaceholderText("Discord User Token (需星河上宾权限)")
+        self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
+
+
+        channel_ids = self.config.get("channel_ids") or self.config.get("additional_channels", "")
+        self.channel_ids_input = QLineEdit(str(channel_ids))
+        self.channel_ids_input.setPlaceholderText("Discord 频道 ID，逗号、空格或分号分隔")
+
+        self.filter_input = QLineEdit(self.config.get("filter_keyword", ""))
+        self.filter_input.setPlaceholderText("标的或关键词 (如 PLTR, META；留空显示全部)")
+
+        # Active / quiet hours (ET). The connection is never dropped; quiet hours only mute pop-ups.
+        self.active_hours_check = QCheckBox("启用活跃/休眠时段（关闭 = 全天活跃）")
+        self.active_hours_check.setChecked(bool(self.config.get("active_hours_enabled", True)))
+        self.active_start_edit = QTimeEdit()
+        self.active_end_edit = QTimeEdit()
+        for edit, key, default in ((self.active_start_edit, "active_start", DEFAULT_START),
+                                   (self.active_end_edit, "active_end", DEFAULT_END)):
+            t = parse_hhmm(self.config.get(key), default)
+            edit.setDisplayFormat("HH:mm")
+            edit.setTime(QTime(t.hour, t.minute))
+            edit.setFixedWidth(84)
+        self.quiet_hide_toast_check = QCheckBox("休眠时段隐藏单独的新消息悬浮窗（仍保持连接并记录消息）")
+        self.quiet_hide_toast_check.setChecked(bool(self.config.get("quiet_hide_toast", True)))
+
+        # Pop-up stay time: presets, "一直常驻", or a custom number of minutes.
+        self.toast_duration_combo = QComboBox()
+        for minutes, text in TOAST_DURATION_PRESETS:
+            self.toast_duration_combo.addItem(text, minutes)
+        self.toast_duration_combo.addItem("自定义（分钟）", "custom")
+        self.toast_custom_spin = QSpinBox()
+        self.toast_custom_spin.setRange(1, 1440)
+        self.toast_custom_spin.setSuffix(" 分钟")
+        self.toast_custom_spin.setFixedWidth(96)
+        try:
+            current = int(self.config.get("toast_duration", DEFAULT_TOAST_MINUTES))
+        except (TypeError, ValueError):
+            current = DEFAULT_TOAST_MINUTES
+        index = self.toast_duration_combo.findData(current)
+        if index < 0:
+            index = self.toast_duration_combo.findData("custom")
+            self.toast_custom_spin.setValue(max(1, current))
+        else:
+            self.toast_custom_spin.setValue(10)
+        self.toast_duration_combo.setCurrentIndex(index)
+        self.toast_duration_combo.currentIndexChanged.connect(self._sync_toast_custom)
+        self._sync_toast_custom()
+        toast_row = QHBoxLayout()
+        toast_row.setSpacing(6)
+        toast_row.addWidget(self.toast_duration_combo, 1)
+        toast_row.addWidget(self.toast_custom_spin, 0)
+        hours_row = QHBoxLayout()
+        hours_row.setSpacing(6)
+        hours_row.addWidget(self.active_start_edit)
+        hours_row.addWidget(QLabel("至"))
+        hours_row.addWidget(self.active_end_edit)
+        hours_row.addWidget(QLabel("美东时间 ET"))
+        hours_row.addStretch()
+
+        def _sync_hours_enabled(on):
+            for w in (self.active_start_edit, self.active_end_edit, self.quiet_hide_toast_check):
+                w.setEnabled(on)
+        self.active_hours_check.toggled.connect(_sync_hours_enabled)
+        _sync_hours_enabled(self.active_hours_check.isChecked())
+
+        self.theme_check = QCheckBox("深色模式（取消勾选为浅色模式）")
+        self.theme_check.setChecked(self.config.get("theme", "dark") == "dark")
+        self.theme_check.toggled.connect(lambda on: self.restyle("dark" if on else "light"))
+
+        # Accent preset: previewed live in this dialog, reverted on cancel.
+        self._original_accent = accent_key()
+        self.accent_combo = QComboBox()
+        for key, (label, a, _b) in ACCENTS.items():
+            swatch = QPixmap(14, 14)
+            swatch.fill(Qt.GlobalColor.transparent)
+            sp = QPainter(swatch)
+            sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            sp.setPen(Qt.PenStyle.NoPen)
+            sp.setBrush(QColor(a))
+            sp.drawEllipse(1, 1, 12, 12)
+            sp.end()
+            self.accent_combo.addItem(QIcon(swatch), label, key)
+        self.accent_combo.setCurrentIndex(max(0, self.accent_combo.findData(self.config.get("accent", DEFAULT_ACCENT))))
+        self.accent_combo.currentIndexChanged.connect(self._preview_accent)
+
+        self.icon_combo = QComboBox()
+        self.icon_combo.setIconSize(QSize(24, 24))
+        for key, label in ICON_CHOICES.items():
+            self.icon_combo.addItem(QIcon(app_icon_pixmap(48, key)), label, key)
+        self.icon_combo.setCurrentIndex(max(0, self.icon_combo.findData(self.config.get("app_icon", DEFAULT_ICON))))
+
+        self.bg_image_path = str(self.config.get("bg_image") or "")
+        self.bg_image_label = QLabel()
+        self.bg_image_label.setMinimumWidth(120)
+        self._update_bg_label()
+        bg_pick_btn = QPushButton("选择本地图片")
+        bg_pick_btn.clicked.connect(self._pick_bg_image)
+        bg_reset_btn = QPushButton("恢复默认")
+        bg_reset_btn.clicked.connect(self._reset_bg_image)
+        self.bg_buttons = [bg_pick_btn, bg_reset_btn]
+        bg_row = QHBoxLayout()
+        bg_row.setSpacing(6)
+        bg_row.addWidget(self.bg_image_label, 1)
+        bg_row.addWidget(bg_pick_btn)
+        bg_row.addWidget(bg_reset_btn)
+        self.bg_overlay_slider = QSlider(Qt.Orientation.Horizontal)
+        self.bg_overlay_slider.setRange(0, 90)
+        self.bg_overlay_slider.setValue(int(self.config.get("bg_overlay", 55)))
+        self.bg_overlay_lbl = QLabel(f"{self.bg_overlay_slider.value()}%")
+        self.bg_overlay_slider.valueChanged.connect(lambda v: self.bg_overlay_lbl.setText(f"{v}%"))
+        overlay_row = QHBoxLayout()
+        overlay_row.addWidget(self.bg_overlay_slider)
+        overlay_row.addWidget(self.bg_overlay_lbl)
+
+        self.auto_hide_check = QCheckBox("鼠标移开后自动收起为贴边条（默认关闭）")
+        self.auto_hide_check.setChecked(bool(self.config.get("auto_hide", False)))
+
+        current_op = int(self.config.get("opacity", 0.92) * 100)
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.opacity_slider.setRange(20, 100)
+        self.opacity_slider.setValue(current_op)
+        self.opacity_val_lbl = QLabel(f"{current_op}%")
+        self.opacity_val_lbl.setStyleSheet(f"color: {accent_colors()[0]}; font-weight: 600;")
+        self.opacity_slider.valueChanged.connect(lambda v: self.opacity_val_lbl.setText(f"{v}%"))
+
+        op_layout = QHBoxLayout()
+        op_layout.addWidget(self.opacity_slider)
+        op_layout.addWidget(self.opacity_val_lbl)
+
+        self.dock_combo = QComboBox()
+        self.dock_combo.addItem("屏幕左侧 (与右侧期权大单呼应)", "left")
+        self.dock_combo.addItem("屏幕右侧", "right")
+        cur_dock = self.config.get("dock_edge", "left")
+        self.dock_combo.setCurrentIndex(0 if cur_dock == "left" else 1)
+
+        form.addRow("Discord Token:", self.token_input)
+        form.addRow("频道组 ID:", self.channel_ids_input)
+        form.addRow("标的/关键词:", self.filter_input)
+        form.addRow("停靠边缘:", self.dock_combo)
+        form.addRow("时段策略:", self.active_hours_check)
+        form.addRow("活跃时段:", hours_row)
+        form.addRow("休眠提醒:", self.quiet_hide_toast_check)
+        form.addRow("悬浮停留时长:", toast_row)
+        form.addRow("主题:", self.theme_check)
+        form.addRow("主题色:", self.accent_combo)
+        form.addRow("应用图标:", self.icon_combo)
+        form.addRow("背景图片:", bg_row)
+        form.addRow("背景遮罩:", overlay_row)
+        form.addRow("贴边隐藏:", self.auto_hide_check)
+        form.addRow("窗口透明度:", op_layout)
+
+        body = QWidget()
+        body.setObjectName("SettingsBody")
+        body.setStyleSheet("QWidget#SettingsBody { background: transparent; }")
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 8, 0)
+        body_layout.setSpacing(14)
+        body_layout.addLayout(form)
+        self.body_scroll = QScrollArea()
+        self.body_scroll.setWidgetResizable(True)
+        self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.body_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.body_scroll.setWidget(body)
+        self.body_scroll.setMinimumHeight(160)
+        layout.addWidget(self.body_scroll, 1)   # the body takes the height; buttons stay visible
+
+        watch_box = QFrame()
+        watch_box.setObjectName("GlassSection")
+        watch_layout = QVBoxLayout(watch_box)
+        watch_layout.setContentsMargins(14, 12, 14, 12)
+        watch_layout.setSpacing(8)
+        watch_title = QLabel("服务器 + 成员监控（每组独立；成员可填 User ID / 用户名 / 显示名，逗号分隔；频道留空=整个服务器）")
+        watch_title.setWordWrap(True)
+        watch_title.setStyleSheet("font-weight: 600;")
+        watch_layout.addWidget(watch_title)
+        count_row = QHBoxLayout()
+        count_row.addWidget(QLabel("监控来源数量:"))
+        self.watch_count_spin = QSpinBox()
+        self.watch_count_spin.setRange(1, MAX_SLOT_COUNT)
+        initial_watches = normalize_watches(self.config.get("member_watches"), 1)
+        slots = int(self.config.get("watch_slots") or DEFAULT_SLOT_COUNT)
+        self.watch_count_spin.setValue(max(1, min(MAX_SLOT_COUNT, slots)))
+        self.watch_count_spin.setFixedWidth(72)
+        count_row.addWidget(self.watch_count_spin)
+        count_row.addStretch()
+        watch_layout.addLayout(count_row)
+
+        self.watch_rows_widget = QWidget()
+        self.watch_rows_widget.setStyleSheet("background: transparent;")
+        self.watch_rows_layout = QVBoxLayout(self.watch_rows_widget)
+        self.watch_rows_layout.setContentsMargins(0, 0, 6, 0)
+        self.watch_rows_layout.setSpacing(6)
+        self.watch_rows_layout.addStretch()
+        self.watch_scroll = QScrollArea()
+        self.watch_scroll.setWidgetResizable(True)
+        self.watch_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.watch_scroll.setWidget(self.watch_rows_widget)
+        self.watch_scroll.setFixedHeight(5 * 40)
+        self.watch_scroll.setStyleSheet(scrollbar_qss(self.theme))
+        watch_layout.addWidget(self.watch_scroll)
+
+        # Rows are created on demand and only hidden when the count shrinks, so typed
+        # values survive lowering and raising the count again.
+        self.watch_rows = []   # (row_widget, guild, members, channel)
+        self._initial_watches = initial_watches
+        self.watch_count_spin.valueChanged.connect(self.set_watch_row_count)
+        self.set_watch_row_count(self.watch_count_spin.value())
+        body_layout.addWidget(watch_box)
+
+        # ⭐ 置顶/收藏频道（带单频道）: same style as the watch section; two-way synced with
+        # the main panel's ⭐ area and its + button (same "favorite_channels" config).
+        fav_box = QFrame()
+        fav_box.setObjectName("GlassSection")
+        fav_layout = QVBoxLayout(fav_box)
+        fav_layout.setContentsMargins(14, 12, 14, 12)
+        fav_layout.setSpacing(8)
+        fav_title = QLabel("⭐ 置顶/收藏频道（带单频道）— 开单消息自动高亮置顶，主面板 + 按钮添加的也在这里")
+        fav_title.setWordWrap(True)
+        fav_title.setStyleSheet("font-weight: 600;")
+        fav_layout.addWidget(fav_title)
+        fav_count_row = QHBoxLayout()
+        fav_count_row.addWidget(QLabel("收藏频道数量:"))
+        self._initial_favorites = normalize_favorites(self.config.get("favorite_channels"),
+                                                      self.config.get("alert_channel_ids", ""))
+        self.fav_count_spin = QSpinBox()
+        self.fav_count_spin.setRange(1, MAX_FAVORITE_SLOTS)
+        fav_slots = int(self.config.get("favorite_slots") or DEFAULT_FAVORITE_SLOTS)
+        self.fav_count_spin.setValue(max(1, min(MAX_FAVORITE_SLOTS, max(fav_slots, len(self._initial_favorites)))))
+        self.fav_count_spin.setFixedWidth(72)
+        fav_count_row.addWidget(self.fav_count_spin)
+        fav_count_row.addStretch()
+        fav_layout.addLayout(fav_count_row)
+        self.fav_rows_widget = QWidget()
+        self.fav_rows_widget.setStyleSheet("background: transparent;")
+        self.fav_rows_layout = QVBoxLayout(self.fav_rows_widget)
+        self.fav_rows_layout.setContentsMargins(0, 0, 6, 0)
+        self.fav_rows_layout.setSpacing(6)
+        self.fav_rows_layout.addStretch()
+        self.fav_scroll = QScrollArea()
+        self.fav_scroll.setWidgetResizable(True)
+        self.fav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.fav_scroll.setWidget(self.fav_rows_widget)
+        self.fav_scroll.setFixedHeight(5 * 40)
+        fav_layout.addWidget(self.fav_scroll)
+        self.fav_rows = []   # (row_widget, channel, label) — hidden, not deleted, when shrinking
+        self.fav_count_spin.valueChanged.connect(self.set_fav_row_count)
+        self.set_fav_row_count(self.fav_count_spin.value())
+        body_layout.addWidget(fav_box)
+
+        self.hint = hint = QLabel("💡 提示：所有来源共用一条监听连接。成员监控实时展示原文、发送者、服务器/频道、时间与附件；频道组按原文消息流展示。")
+        hint.setStyleSheet(f"color: {pal(self.theme)['muted']}; font-size: 11px;")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        btn_box = QHBoxLayout()
+        btn_box.setSpacing(10)
+        self.save_btn = save_btn = QPushButton("保存生效")
+        save_btn.setStyleSheet(capsule_button_qss(self.theme, primary=True))
+        save_btn.setDefault(True)
+        save_btn.clicked.connect(self.accept)
+
+        self.cancel_btn = cancel_btn = QPushButton("取消")
+        cancel_btn.setStyleSheet(capsule_button_qss(self.theme))
+        cancel_btn.clicked.connect(self.reject)
+
+        btn_box.addStretch()
+        btn_box.addWidget(cancel_btn)
+        btn_box.addWidget(save_btn)
+        layout.addLayout(btn_box)
+        self.restyle(self.theme)
+        self.resize(*settings_size_from_config(self.config))
+        # The main window may switch theme while the dialog is open.
+        theme_bus().changed.connect(self._external_theme)
+
+    def _external_theme(self, theme):
+        self.theme_check.blockSignals(True)
+        self.theme_check.setChecked(theme == "dark")
+        self.theme_check.blockSignals(False)
+        self.restyle(theme)
+
+    def restyle(self, theme):
+        """Apply a theme (and the current accent) to every part of the dialog, live."""
+        self.theme = theme
+        p = pal(theme)
+        self.setStyleSheet(dialog_qss(theme))
+        self.close_button.set_theme(theme)
+        self.save_btn.setStyleSheet(capsule_button_qss(theme, primary=True))
+        for btn in [self.cancel_btn] + self.bg_buttons:
+            btn.setStyleSheet(capsule_button_qss(theme))
+        self.hint.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
+        self.watch_scroll.setStyleSheet(scrollbar_qss(theme))
+        self.fav_scroll.setStyleSheet(scrollbar_qss(theme))
+        self.body_scroll.setStyleSheet(scrollbar_qss(theme))
+        self.opacity_val_lbl.setStyleSheet(f"color: {accent_colors()[0]}; font-weight: 600;")
+        self.bg_image_label.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
+        if win_glass.is_blurred(self):
+            win_glass.apply(self, theme)
+        self.update()
+
+    def _preview_accent(self, *_):
+        set_accent(self.accent_combo.currentData())
+        self.restyle(self.theme)
+
+    def reject(self):
+        set_accent(self._original_accent)
+        super().reject()
+
+    def _update_bg_label(self):
+        path = self.bg_image_path
+        self.bg_image_label.setText(os.path.basename(path) if path else "默认（液态玻璃）")
+        self.bg_image_label.setToolTip(path)
+
+    def _pick_bg_image(self):
+        start = os.path.dirname(self.bg_image_path) if self.bg_image_path else os.path.expanduser("~/Pictures")
+        path, _ = QFileDialog.getOpenFileName(self, "选择背景图片", start, "图片 (*.png *.jpg *.jpeg *.webp)")
+        if path:
+            self.bg_image_path = path
+            self._update_bg_label()
+
+    def _reset_bg_image(self):
+        self.bg_image_path = ""
+        self._update_bg_label()
+
+    def _make_watch_row(self, index):
+        watch = self._initial_watches[index] if index < len(self._initial_watches) else {"guild_id": "", "members": "", "channel_id": ""}
+        row_widget = QWidget()
+        row = QHBoxLayout(row_widget)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        num = QLabel(f"{index + 1}.")
+        num.setFixedWidth(20)
+        guild = QLineEdit(watch["guild_id"])
+        guild.setPlaceholderText("Server ID")
+        members = QLineEdit(watch["members"])
+        members.setPlaceholderText("成员 ID/用户名, 逗号分隔")
+        channel = QLineEdit(watch["channel_id"])
+        channel.setPlaceholderText("频道 ID (可选)")
+        row.addWidget(num)
+        row.addWidget(guild, 3)
+        row.addWidget(members, 4)
+        row.addWidget(channel, 3)
+        self.watch_rows_layout.insertWidget(self.watch_rows_layout.count() - 1, row_widget)
+        return (row_widget, guild, members, channel)
+
+    def _sync_toast_custom(self, *_):
+        self.toast_custom_spin.setVisible(self.toast_duration_combo.currentData() == "custom")
+
+    def toast_duration_minutes(self) -> int:
+        data = self.toast_duration_combo.currentData()
+        return self.toast_custom_spin.value() if data == "custom" else int(data)
+
+    def _make_fav_row(self, index):
+        fav = self._initial_favorites[index] if index < len(self._initial_favorites) else {"channel_id": "", "label": ""}
+        row_widget = QWidget()
+        row = QHBoxLayout(row_widget)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        num = QLabel(f"{index + 1}.")
+        num.setFixedWidth(20)
+        channel = QLineEdit(fav["channel_id"])
+        channel.setPlaceholderText("频道 ID")
+        label = QLineEdit(fav["label"])
+        label.setPlaceholderText("备注名（可选）")
+        row.addWidget(num)
+        row.addWidget(channel, 3)
+        row.addWidget(label, 2)
+        self.fav_rows_layout.insertWidget(self.fav_rows_layout.count() - 1, row_widget)
+        return (row_widget, channel, label)
+
+    def set_fav_row_count(self, count):
+        count = max(1, min(MAX_FAVORITE_SLOTS, int(count)))
+        while len(self.fav_rows) < count:
+            self.fav_rows.append(self._make_fav_row(len(self.fav_rows)))
+        for i, (row_widget, *_rest) in enumerate(self.fav_rows):
+            row_widget.setVisible(i < count)
+
+    @property
+    def fav_inputs(self):
+        """(channel, label) line edits of the visible favourite rows."""
+        return [(c, l) for (_w, c, l) in self.fav_rows[:self.fav_count_spin.value()]]
+
+    def set_watch_row_count(self, count):
+        count = max(1, min(MAX_SLOT_COUNT, int(count)))
+        while len(self.watch_rows) < count:
+            self.watch_rows.append(self._make_watch_row(len(self.watch_rows)))
+        for i, (row_widget, *_rest) in enumerate(self.watch_rows):
+            row_widget.setVisible(i < count)
+
+    @property
+    def watch_inputs(self):
+        """(guild, members, channel) line edits of the visible rows."""
+        return [(g, m, c) for (_w, g, m, c) in self.watch_rows[:self.watch_count_spin.value()]]
+
+    def get_settings(self) -> dict:
+        return {
+            "token": self.token_input.text().strip(),
+            "channel_ids": self.channel_ids_input.text().strip(),
+            # Keep writing the legacy key so an older installed build retains its channel group.
+            "additional_channels": self.channel_ids_input.text().strip(),
+            "filter_keyword": self.filter_input.text().strip(),
+            "dock_edge": self.dock_combo.currentData(),
+                "active_hours_enabled": self.active_hours_check.isChecked(),
+            "active_start": self.active_start_edit.time().toString("HH:mm"),
+            "active_end": self.active_end_edit.time().toString("HH:mm"),
+            "quiet_hide_toast": self.quiet_hide_toast_check.isChecked(),
+            "toast_duration": self.toast_duration_minutes(),
+            "watch_slots": self.watch_count_spin.value(),
+            "theme": "dark" if self.theme_check.isChecked() else "light",
+            "accent": self.accent_combo.currentData(),
+            "app_icon": self.icon_combo.currentData(),
+            "bg_image": self.bg_image_path,
+            "bg_overlay": self.bg_overlay_slider.value(),
+            "favorite_slots": self.fav_count_spin.value(),
+            "favorite_channels": normalize_favorites([
+                {"channel_id": c.text(), "label": l.text()} for c, l in self.fav_inputs]),
+            "auto_hide": self.auto_hide_check.isChecked(),
+            "fixed_expanded": not self.auto_hide_check.isChecked(),
+            "member_watches": normalize_watches([
+                {"guild_id": g.text(), "members": m.text(), "channel_id": c.text()}
+                for g, m, c in self.watch_inputs], self.watch_count_spin.value()),
+            "opacity": self.opacity_slider.value() / 100.0
+        }
+
+    def center_on_screen(self):
+        screen = self.screen() or (self.parent().screen() if self.parent() else QApplication.primaryScreen())
+        if screen:
+            geo = screen.availableGeometry()
+            x = geo.center().x() - self.width() // 2
+            y = geo.center().y() - self.height() // 2
+            self.move(x, y)
+
+    RADIUS = 18.0
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen:   # never taller / wider than the screen
+            geo = screen.availableGeometry()
+            self.resize(min(self.width(), geo.width() - 40), min(self.height(), geo.height() - 40))
+        self.center_on_screen()
+        win_glass.apply(self, self.theme)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                    win_glass.outer_radius(self, self.RADIUS), self.theme, blurred=win_glass.is_blurred(self))
+        painter.end()
+
+    def saved_size(self) -> dict:
+        return {"settings_width": max(SETTINGS_MIN_SIZE[0], self.width()),
+                "settings_height": max(SETTINGS_MIN_SIZE[1], self.height())}
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            edges = self.resize_edges_at(pos)
+            if edges:   # edges win over title-row dragging
+                self.start_resize(edges, event.globalPosition().toPoint())
+                event.accept()
+                return
+            if pos.y() < 48:
+                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                win_glass.set_moving(self, True)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._resize_edges:
+            self.setGeometry(self.manual_resize_geometry(event.globalPosition().toPoint()))
+            event.accept()
+            return
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        self._update_resize_cursor(event.position().toPoint())
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._resize_edges = Qt.Edge(0)
+        if self._drag_offset is not None:
+            self._drag_offset = None
+            win_glass.set_moving(self, False)
+        super().mouseReleaseEvent(event)
+
+
+class GlassBackgroundCard(QFrame):
+    """Liquid-glass main panel: translucent layered fill, specular rim, 20px corners."""
+    RADIUS = 20.0
+
+    def __init__(self, parent=None, theme="dark"):
+        super().__init__(parent)
+        self.setObjectName("MainCard")
+        self.theme = theme
+        self.setStyleSheet("QFrame#MainCard { background: transparent; border: none; }")
+
+        self.background = QPixmap()
+        self.overlay = 55   # % strength of the frosted dark/light layer over a custom image
+
+    def set_theme(self, theme: str):
+        self.theme = theme
+        self.update()
+
+    def set_background(self, path: str, overlay: int = 55) -> bool:
+        """Custom local image (PNG/JPG/WEBP) under the glass; empty path = default glass."""
+        self.overlay = max(0, min(100, int(overlay)))
+        pixmap = QPixmap(path) if path and os.path.exists(path) else QPixmap()
+        self.background = pixmap
+        self.update()
+        return not pixmap.isNull()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = win_glass.outer_radius(self, self.RADIUS)
+        if not self.background.isNull():
+            path = QPainterPath()
+            path.addRoundedRect(rect, radius, radius)
+            painter.save()
+            painter.setClipPath(path)
+            # Fill the panel: scale to cover, centre, crop the overflow.
+            scaled = self.background.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                            Qt.TransformationMode.SmoothTransformation)
+            x = (self.width() - scaled.width()) // 2
+            y = (self.height() - scaled.height()) // 2
+            painter.drawPixmap(x, y, scaled)
+            veil = QColor(10, 13, 22) if self.theme == "dark" else QColor(248, 250, 255)
+            veil.setAlphaF(self.overlay / 100.0)
+            painter.fillPath(path, veil)
+            painter.restore()
+        paint_glass(painter, rect, radius, self.theme,
+                    blurred=win_glass.is_blurred(self) or not self.background.isNull())
+        glow = QColor(accent_colors()[0])
+        glow.setAlpha(70 if self.theme == "dark" else 60)
+        painter.setPen(QPen(glow, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
+        painter.end()
+
+
+class GlassFrame(QFrame):
+    """Rounded glass sub-card with optional colour tint and a glowing left light bar."""
+    def __init__(self, parent=None, theme="dark", accent=None, radius=14.0, bar=True, fills_window=False):
+        super().__init__(parent)
+        self.setObjectName("GlassFrame")
+        self.theme, self.accent, self.radius, self.bar = theme, accent, radius, bar
+        self.fills_window = fills_window   # outer shape of its window -> follow native corners
+        self.setStyleSheet("QFrame#GlassFrame { background: transparent; border: none; }")
+
+    def set_accent(self, accent):
+        self.accent = accent
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        accent = QColor(self.accent) if self.accent else None
+        radius = win_glass.outer_radius(self, self.radius) if self.fills_window else self.radius
+        paint_glass(painter, rect, radius, self.theme, tint=accent,
+                    tint_strength=(0.16 if self.theme == "dark" else 0.10) if accent else 0.0,
+                    blurred=win_glass.is_blurred(self))
+        if accent is not None:
+            ring = QColor(accent)
+            ring.setAlpha(80 if self.theme == "dark" else 70)
+            painter.setPen(QPen(ring, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect, radius, radius)
+            if self.bar:
+                bar = QRectF(rect.left() + 5, rect.top() + 10, 3.0, max(8.0, rect.height() - 20))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(accent)
+                painter.drawRoundedRect(bar, 1.5, 1.5)
+        painter.end()
+
+
+class DiscordMessageCard(GlassFrame):
+    """Raw message card (member watches & channel groups): avatar, names, ET time, colour per member."""
+    AVATAR_SIZE = 30
+    GUILD_ICON_SIZE = 16
+    # Set by the main window: NameCache, url -> QPixmap|None, guild_id -> QPixmap.
+    name_cache = None
+    avatar_provider = None
+    guild_icon_provider = None
+
+    def set_guild_icon(self, pixmap):
+        if self.guild_icon_label is not None and pixmap is not None and not pixmap.isNull():
+            self.guild_icon_label.setPixmap(pixmap)
+
+    def __init__(self, message: dict, parent=None, theme="dark"):
+        super().__init__(parent, theme=theme, radius=15.0)
+        self.message = dict(message)
+        self.source = self.message.get("_source", "CUSTOM")
+        self.accent = self.message.get("_accent") or "#38BDF8"
+        self.guild_id = str(self.message.get("guild_id") or "")
+        self.channel_id = str(self.message.get("channel_id", ""))
+        self.author_name = author_display(self.message)
+        self.avatar_url = avatar_url(self.message.get("author") or {})
+        self.theme = theme
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(16, 8, 12, 8)
+        outer.setSpacing(10)
+        self.avatar_label = QLabel()
+        self.avatar_label.setFixedSize(self.AVATAR_SIZE, self.AVATAR_SIZE)
+        self.avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        outer.addWidget(self.avatar_label, 0, Qt.AlignmentFlag.AlignTop)
+        self._layout = QVBoxLayout()
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(4)
+        outer.addLayout(self._layout, 1)
+        self.refresh_ui()
+
+    def _clear_layout(self, layout):
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget():
+                item.widget().hide()
+                item.widget().deleteLater()
+            elif item.layout():
+                self._clear_layout(item.layout())
+
+    def set_avatar(self, pixmap):
+        if pixmap is not None and not pixmap.isNull():
+            self.avatar_label.setPixmap(pixmap)
+            self.avatar_label.setText("")
+            self.avatar_label.setStyleSheet("background: transparent;")
+
+    def _placeholder_avatar(self):
+        initial = (self.author_name[:1] or "?").upper()
+        self.avatar_label.setText(initial)
+        self.avatar_label.setStyleSheet(
+            f"background: {self.accent}; color: #FFFFFF; border-radius: {self.AVATAR_SIZE // 2}px;"
+            " font-size: 12px; font-weight: 800;")
+
+    def refresh_ui(self):
+        self._clear_layout(self._layout)
+        names = DiscordMessageCard.name_cache
+        is_dark = self.theme == "dark"
+        accent = self.accent
+        p = pal(self.theme)
+        text_color, muted_color = p["text"], p["muted"]
+
+        provider = DiscordMessageCard.avatar_provider
+        pixmap = provider(self.avatar_url) if provider else None
+        if pixmap is not None and not pixmap.isNull():
+            self.set_avatar(pixmap)
+        else:
+            self._placeholder_avatar()
+
+        ts = format_card_timestamps(self.message.get("timestamp"))
+        # One compact header line:
+        # name (bold, member colour) | server icon + server · #channel (stretch, elided) | ET time (fixed)
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        author_label = self.author_label = ElidedLabel(self.author_name, min_chars=8)
+        author_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        author_label.setToolTip(self.author_name)
+        name_color = QColor(accent).lighter(135).name() if is_dark else QColor(accent).darker(125).name()
+        author_label.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent; border: none;")
+        header.addWidget(author_label, 0)
+        if self.source != "MEMBER":
+            badge = QLabel("频道组")
+            badge.setStyleSheet(f"color: {muted_color}; font-size: 9px; font-weight: 700; background: transparent; border: none;")
+            header.addWidget(badge, 0)
+
+        if names is not None:
+            where = (names.guild_label(self.guild_id) + " · " if self.guild_id else "") + names.channel_label(self.channel_id)
+        else:
+            where = (f"服务器 {self.guild_id} · " if self.guild_id else "") + f"#{self.channel_id}"
+        self.guild_icon_label = None
+        if self.guild_id:
+            self.guild_icon_label = QLabel()
+            self.guild_icon_label.setFixedSize(self.GUILD_ICON_SIZE, self.GUILD_ICON_SIZE)
+            self.guild_icon_label.setStyleSheet("background: transparent; border: none;")
+            provider = DiscordMessageCard.guild_icon_provider
+            icon = provider(self.guild_id) if provider else None
+            if icon is not None and not icon.isNull():
+                self.guild_icon_label.setPixmap(icon)
+            header.addWidget(self.guild_icon_label, 0)
+        where_label = self.where_label = ElidedLabel(where, min_chars=6)
+        where_label.setToolTip(f"{where}\nServer ID: {self.guild_id or '-'}\nChannel ID: {self.channel_id}")
+        where_label.setStyleSheet(f"color: {muted_color}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent; border: none;")
+        header.addWidget(where_label, 1)
+
+        time_label = QLabel(ts["et_compact"])
+        time_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        time_label.setToolTip(f"美东时间 {ts['et_full']} ({ts['et_zone']})")
+        time_label.setStyleSheet(f"color: {muted_color}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent; border: none;")
+        header.addWidget(time_label, 0)
+        self._layout.addLayout(header)
+
+        text_parts = []
+        content = str(self.message.get("content") or "").strip()
+        if content:
+            text_parts.append(content)
+        for embed in self.message.get("embeds") or []:
+            if not isinstance(embed, dict):
+                continue
+            title = str(embed.get("title") or "").strip()
+            description = str(embed.get("description") or "").strip()
+            field_text = []
+            for field in embed.get("fields") or []:
+                if isinstance(field, dict):
+                    name = str(field.get("name") or "").strip()
+                    value = str(field.get("value") or "").strip()
+                    if name or value:
+                        field_text.append(f"{name}: {value}" if name else value)
+            embed_text = "\n".join(part for part in [title, description, *field_text] if part)
+            if embed_text and embed_text not in text_parts:
+                text_parts.append(embed_text)
+        if not text_parts:
+            text_parts.append("（无正文）" if not self.message.get("attachments") else "发送了附件")
+
+        body = QLabel("\n\n".join(text_parts))
+        body.setTextFormat(Qt.TextFormat.PlainText)
+        body.setWordWrap(True)
+        body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body.setStyleSheet(f"color: {text_color}; font-family: {UI_FONT_CSS}; font-size: 12px; background: transparent; border: none; padding-top: 2px;")
+        shrinkable(body)   # long URLs must not force a minimum panel width; wraps instead
+        self._layout.addWidget(body)
+
+        images = image_items(self.message)
+        if images:
+            self.thumbs = ThumbStrip(images, self.theme, max_width=250)
+            self._layout.addWidget(self.thumbs)
+        links = other_attachments(self.message)   # non-image files keep a file-name link
+        for url, filename in links:
+            if url:
+                link = QPushButton(f"📎 {filename}")
+                link.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                link.setToolTip("在浏览器中打开 Discord 附件")
+                link.setStyleSheet(f"text-align: left; color: {'#A5B4FC' if is_dark else '#4338CA'}; background: {glass_rgba(accent, 0.12)};"
+                                   f" border: 1px solid {glass_rgba(accent, 0.30)}; border-radius: 10px; padding: 3px 10px; font-size: 11px;")
+                link.clicked.connect(lambda _, target=url: QDesktopServices.openUrl(QUrl(target)))
+                self._layout.addWidget(link)
+
+    def set_theme(self, theme: str):
+        self.theme = theme
+        self.refresh_ui()
+        self.update()
+
+
+def _label(text="", rich=False, wrap=False):
+    lbl = QLabel(text)
+    lbl.setTextFormat(Qt.TextFormat.RichText if rich else Qt.TextFormat.PlainText)
+    lbl.setWordWrap(wrap)
+    if rich:
+        lbl.setOpenExternalLinks(True)
+        lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+    return shrinkable(lbl) if wrap else lbl
+
+
+def _attachment_links(message: dict, color: str) -> str:
+    """Images / charts / files as clickable links (opened in the browser)."""
+    import html
+    links = []
+    for url, filename in other_attachments(message):   # images are shown as thumbnails instead
+        links.append(f'<a href="{html.escape(url)}" style="color:{color}; text-decoration:none;">📎 {html.escape(filename)}</a>')
+    for emb in message.get("embeds") or []:
+        if emb.get("url") and not emb.get("image"):
+            name = html.escape(emb.get("title") or "Chart / 链接")
+            links.append(f'<a href="{html.escape(emb["url"])}" style="color:{color}; text-decoration:none;">🔗 {name}</a>')
+    return "&nbsp;&nbsp;".join(links)
+
+
+# Signal highlight colours: (bar / badge colour, light-theme text, dark-theme text).
+SIGNAL_STYLES = {
+    "trim": {"badge": "TRIM", "color": "#F59E0B", "text_light": "#92400E", "text_dark": "#FCD34D"},
+    "stop_out": {"badge": "STOP OUT", "color": "#F43F5E", "text_light": "#9F1239", "text_dark": "#FDA4AF"},
+}
+
+
+class ImageThumb(QLabel):
+    """Image thumbnail: aspect kept, 8px rounded corners, max MAX_W × MAX_H; glass placeholder
+    while downloading, file-name link on failure; click opens the large preview."""
+    MAX_H = 170
+    RADIUS = 8.0
+    cache = None          # ImageCache, set by the main window
+    registry = {}         # url -> WeakSet of thumbs waiting for / showing that image
+
+    def __init__(self, url, label="图片", max_width=260, theme="dark", parent=None):
+        super().__init__(parent)
+        self.url, self.label_text, self.max_width, self.theme = url, label, max_width, theme
+        self.state = "loading"
+        self.pixmap_full = QPixmap()
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setToolTip(f"{label}\n点击查看大图")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ImageThumb.registry.setdefault(url, weakref.WeakSet()).add(self)
+        self.refresh()
+
+    @classmethod
+    def notify(cls, url, ok):
+        """A download finished (queued from a worker thread): refresh the thumbs still alive.
+        Cards may have been cleared / rebuilt meanwhile, so deleted widgets are skipped."""
+        live = cls.registry.get(url)
+        if not live:
+            cls.registry.pop(url, None)
+            return
+        for thumb in list(live):
+            if sip.isdeleted(thumb):
+                live.discard(thumb)
+                continue
+            thumb.refresh(failed=not ok)
+        if not live:
+            cls.registry.pop(url, None)
+
+    def refresh(self, failed=False):
+        path = ImageThumb.cache.path(self.url) if ImageThumb.cache is not None else None
+        pixmap = QPixmap(str(path)) if path else QPixmap()
+        if not pixmap.isNull():
+            self.state = "ready"
+            self.pixmap_full = pixmap
+            scaled = pixmap.scaled(self.max_width, self.MAX_H, Qt.AspectRatioMode.KeepAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+            rounded = QPixmap(scaled.size())
+            rounded.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(rounded)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(rounded.rect()), self.RADIUS, self.RADIUS)
+            painter.setClipPath(clip)
+            painter.drawPixmap(0, 0, scaled)
+            painter.end()
+            self.setPixmap(rounded)
+            self.setFixedSize(rounded.size())
+            self.setStyleSheet("background: transparent; border: none;")
+            return
+        failed = failed or (path is not None) or (
+            ImageThumb.cache is not None and ImageThumb.cache.state(self.url) == "failed")
+        if failed or ImageThumb.cache is None:
+            self.state = "failed"
+            self.setPixmap(QPixmap())
+            self.setText(f"🖼 {self.label_text}")
+            self.setToolTip(f"{self.label_text}\n图片加载失败，点击在浏览器打开")
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX)
+            self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        else:
+            self.state = "loading"
+            self.setText("图片加载中…")
+            self.setFixedSize(min(self.max_width, 200), 96)
+        self.set_theme(self.theme)
+
+    def set_theme(self, theme):
+        self.theme = theme
+        if self.state == "ready":
+            return
+        p = pal(theme)
+        if self.state == "failed":
+            color = QColor(accent_colors()[0]).lighter(130).name() if theme == "dark" else accent_colors()[0]
+            self.setStyleSheet(f"color: {color}; font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
+        else:
+            self.setStyleSheet(f"color: {p['subtle']}; background: {p['control']}; border: 1px solid {p['control_border']};"
+                               f" border-radius: {int(self.RADIUS)}px; font-family: {UI_FONT_CSS}; font-size: 10px;")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self.state == "ready":
+                preview = ImagePreviewDialog(self.pixmap_full, self.url, self.label_text, self.theme, self.window())
+                preview.show()
+                self._preview = preview
+            else:
+                QDesktopServices.openUrl(QUrl(self.url))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class ThumbStrip(QWidget):
+    """All images of one message: one large thumbnail, or a compact 2-column grid."""
+
+    def __init__(self, items, theme="dark", max_width=260, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet("background: transparent;")
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 2, 0, 2)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        single = len(items) == 1
+        cell = max_width if single else max(90, (max_width - 6) // 2)
+        self.thumbs = []
+        for i, (url, label) in enumerate(items):
+            thumb = ImageThumb(url, label, cell, theme)
+            grid.addWidget(thumb, i // 2, i % 2, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            self.thumbs.append(thumb)
+        grid.setColumnStretch(2, 1)
+        self.setVisible(bool(items))
+
+    def set_theme(self, theme):
+        for thumb in self.thumbs:
+            thumb.set_theme(theme)
+
+
+class _ZoomView(QGraphicsView):
+    """Wheel = zoom around the cursor, drag = pan."""
+
+    def __init__(self, pixmap, parent=None):
+        super().__init__(parent)
+        self.setScene(QGraphicsScene(self))
+        self.item = QGraphicsPixmapItem(pixmap)
+        self.item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self.scene().addItem(self.item)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setStyleSheet("background: transparent;")
+        self.zoom = 1.0
+
+    def fit(self):
+        self.resetTransform()
+        self.fitInView(self.item, Qt.AspectRatioMode.KeepAspectRatio)
+        if self.transform().m11() > 1.0:     # never upscale small images on open
+            self.resetTransform()
+        self.zoom = self.transform().m11()
+
+    def zoom_by(self, factor):
+        new = max(0.05, min(12.0, self.zoom * factor))
+        self.scale(new / self.zoom, new / self.zoom)
+        self.zoom = new
+
+    def wheelEvent(self, event):
+        self.zoom_by(1.2 if event.angleDelta().y() > 0 else 1 / 1.2)
+        event.accept()
+
+
+class ImagePreviewDialog(QDialog):
+    """Large image preview: fits the screen, wheel zoom + drag, Esc / × closes,
+    "在浏览器打开" and "复制图片"; follows dark/light."""
+    RADIUS = 14.0
+
+    def __init__(self, pixmap, url="", title="图片", theme="dark", parent=None):
+        super().__init__(parent)
+        self.url, self.theme = url, theme
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setWindowTitle(title)
+        self._drag = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
+        bar = QHBoxLayout()
+        self.title_label = ElidedLabel(title, min_chars=6)
+        self.open_btn = QPushButton("在浏览器打开")
+        self.open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.url)))
+        self.copy_btn = QPushButton("复制图片")
+        self.copy_btn.clicked.connect(self.copy_image)
+        self.close_button = GlassIconButton("close", "×", "关闭 (Esc)", theme=theme, size=24)
+        self.close_button.clicked.connect(self.close)
+        bar.addWidget(self.title_label, 1)
+        bar.addWidget(self.open_btn)
+        bar.addWidget(self.copy_btn)
+        bar.addWidget(self.close_button)
+        layout.addLayout(bar)
+        self.view = _ZoomView(pixmap)
+        layout.addWidget(self.view, 1)
+        self.pixmap = pixmap
+        screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen else QRect(0, 0, 1440, 900)
+        w = min(int(geo.width() * 0.85), max(360, pixmap.width() + 24))
+        h = min(int(geo.height() * 0.85), max(260, pixmap.height() + 70))
+        self.resize(w, h)
+        self.move(geo.center().x() - w // 2, geo.center().y() - h // 2)
+        self.set_theme(theme)
+        theme_bus().changed.connect(self.set_theme)
+
+    def copy_image(self):
+        QApplication.clipboard().setPixmap(self.pixmap)
+        self.copy_btn.setText("已复制 ✓")
+
+    def set_theme(self, theme):
+        self.theme = theme
+        p = pal(theme)
+        self.title_label.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 600; background: transparent;")
+        for btn in (self.open_btn, self.copy_btn):
+            btn.setStyleSheet(capsule_button_qss(theme) + " QPushButton { padding: 3px 12px; font-size: 11px; border-radius: 12px; }")
+        self.close_button.set_theme(theme)
+        if win_glass.is_blurred(self):
+            win_glass.apply(self, theme)
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        win_glass.apply(self, self.theme)
+        QTimer.singleShot(0, self.view.fit)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                    win_glass.outer_radius(self, self.RADIUS), self.theme, blurred=win_glass.is_blurred(self))
+        painter.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < 44:
+            self._drag = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag = None
+        super().mouseReleaseEvent(event)
+
+
+class FavoriteMessageRow(QFrame):
+    """One message inside a favourite channel card: [badge] author · ET time, text, links.
+    Trim rows get an amber bar + soft amber glass, stop-out rows a rose bar + soft red glass."""
+
+    def __init__(self, message: dict, theme="dark", parent=None):
+        super().__init__(parent)
+        self.message = message
+        self.kind = message.get("kind") or ""
+        self.setObjectName("FavRow")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 5, 8, 5)
+        layout.setSpacing(2)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        self.badge = _label(SIGNAL_STYLES.get(self.kind, {}).get("badge", ""))
+        self.badge.setVisible(self.kind in SIGNAL_STYLES)
+        self.meta = ElidedLabel(min_chars=8)
+        head.addWidget(self.badge, 0)
+        head.addWidget(self.meta, 1)
+        layout.addLayout(head)
+        self.body = _label(message.get("content") or "", wrap=True)
+        self.thumbs = ThumbStrip(image_items(message), theme, max_width=240)
+        self.links = _label(rich=True, wrap=True)
+        layout.addWidget(self.body)
+        layout.addWidget(self.thumbs)
+        layout.addWidget(self.links)
+        self.set_theme(theme)
+
+    def set_theme(self, theme):
+        self.theme = theme
+        p = pal(theme)
+        m = self.message
+        dark = theme == "dark"
+        ts = format_card_timestamps(m.get("timestamp"))
+        self.meta.setText(" · ".join(x for x in (m.get("author_name"), ts["et_full"]) if x))
+        self.meta.setStyleSheet(f"color: {p['subtle']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent;")
+        style = SIGNAL_STYLES.get(self.kind)
+        text_color = (style["text_dark"] if dark else style["text_light"]) if style else p["text"]
+        if style:
+            self.badge.setStyleSheet(f"color: #FFFFFF; background: {style['color']}; border-radius: 7px; padding: 0px 6px;"
+                                     f" font-family: {UI_FONT_CSS}; font-size: 9px; font-weight: 800;")
+        self.body.setVisible(bool(m.get("content")))
+        weight = 600 if style else 400
+        self.body.setStyleSheet(f"color: {text_color}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: {weight}; background: transparent;")
+        accent = accent_colors()[0] if dark else QColor(accent_colors()[0]).darker(115).name()
+        links = _attachment_links(m, QColor(accent).lighter(130).name() if dark else accent)
+        self.links.setText(links)
+        self.links.setVisible(bool(links))
+        self.links.setStyleSheet(f"font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
+        self.thumbs.set_theme(theme)
+        self.setStyleSheet("QFrame#FavRow { background: transparent; border: none; }")
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        dark = self.theme == "dark"
+        style = SIGNAL_STYLES.get(self.kind)
+        if style:
+            fill = QColor(style["color"])
+            fill.setAlpha(40 if dark else 34)
+            rim = QColor(style["color"])
+            rim.setAlpha(110 if dark else 120)
+            painter.setPen(QPen(rim, 1.0))
+        else:
+            fill = QColor(255, 255, 255, 18) if dark else QColor(15, 23, 42, 14)
+            painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(rect, 9, 9)
+        if style:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(style["color"]))
+            painter.drawRoundedRect(QRectF(rect.left() + 3, rect.top() + 6, 3.0, max(6.0, rect.height() - 12)), 1.5, 1.5)
+        painter.end()
+
+
+class PinnedEntryBar(QFrame):
+    """Highlighted current entry: accent rim + soft glow, `📌 当前开单`, full text and ET time, ×.
+    A later stop-out adds a corner tag `已触发 Stop Out` (the entry itself stays pinned)."""
+
+    def __init__(self, theme="dark", on_unpin=None, parent=None):
+        super().__init__(parent)
+        self.theme = theme
+        self.message = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 6, 6, 8)
+        layout.setSpacing(3)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        self.tag = _label("📌 当前开单")
+        self.meta = ElidedLabel(min_chars=8)
+        self.status_tag = _label("已触发 Stop Out")
+        self.status_tag.hide()
+        self.close_button = GlassIconButton("close", "×", "取消当前置顶", theme=theme, size=18)
+        if on_unpin:
+            self.close_button.clicked.connect(on_unpin)
+        head.addWidget(self.tag, 0)
+        head.addWidget(self.meta, 1)
+        head.addWidget(self.status_tag, 0)
+        head.addWidget(self.close_button, 0)
+        layout.addLayout(head)
+        self.body = _label(wrap=True)
+        self.thumb_box = QVBoxLayout()
+        self.thumb_box.setContentsMargins(0, 0, 0, 0)
+        self.thumbs = None
+        self.links = _label(rich=True, wrap=True)
+        layout.addWidget(self.body)
+        layout.addLayout(self.thumb_box)
+        layout.addWidget(self.links)
+        self.hide()
+
+    @property
+    def stopped_out(self) -> bool:
+        return bool(self.message) and self.message.get("status") == "stop_out"
+
+    def set_message(self, message):
+        changed = (message or {}).get("id") != (self.message or {}).get("id")
+        self.message = message
+        if changed:
+            if self.thumbs is not None:
+                self.thumbs.hide()
+                self.thumbs.setParent(None)
+                self.thumbs.deleteLater()
+                self.thumbs = None
+            items = image_items(message or {})
+            if items:
+                self.thumbs = ThumbStrip(items, self.theme, max_width=240)
+                self.thumb_box.addWidget(self.thumbs)
+        self.setVisible(bool(message))
+        self.set_theme(self.theme)
+
+    def set_theme(self, theme):
+        self.theme = theme
+        self.close_button.set_theme(theme)
+        p = pal(theme)
+        a = accent_colors()[0]
+        self.tag.setStyleSheet(f"color: #FFFFFF; background: {a}; border-radius: 8px; padding: 1px 7px;"
+                               f" font-family: {UI_FONT_CSS}; font-size: 10px; font-weight: 700;")
+        self.status_tag.setVisible(self.stopped_out)
+        red_text = "#FDA4AF" if theme == "dark" else "#9F1239"
+        self.status_tag.setStyleSheet(f"color: {red_text}; background: {glass_rgba('#F43F5E', 0.18)};"
+                                      f" border: 1px solid {glass_rgba('#F43F5E', 0.45)}; border-radius: 8px;"
+                                      f" padding: 0px 6px; font-family: {UI_FONT_CSS}; font-size: 9px; font-weight: 700;")
+        m = self.message or {}
+        ts = format_card_timestamps(m.get("timestamp")) if m else {"et_full": ""}
+        self.meta.setText(" · ".join(x for x in (m.get("author_name"), ts["et_full"]) if x))
+        self.meta.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent;")
+        self.body.setText(m.get("content") or "")
+        body_color = p["muted"] if self.stopped_out else p["text"]
+        self.body.setStyleSheet(f"color: {body_color}; font-family: {UI_FONT_CSS}; font-size: 13px; font-weight: 600; background: transparent;")
+        links = _attachment_links(m, QColor(a).lighter(130).name() if theme == "dark" else a)
+        self.links.setText(links)
+        self.links.setVisible(bool(links))
+        if self.thumbs is not None:
+            self.thumbs.set_theme(theme)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        a = QColor(accent_colors()[0])
+        glow = QColor(a)
+        glow.setAlpha((22 if self.stopped_out else 46) if self.theme == "dark" else (16 if self.stopped_out else 30))
+        painter.setBrush(glow)
+        rim = QColor(a)
+        rim.setAlpha(120 if self.stopped_out else 220)
+        painter.setPen(QPen(rim, 1.4))
+        painter.drawRoundedRect(rect, 11, 11)
+        if not self.stopped_out:
+            halo = QColor(a)
+            halo.setAlpha(60)
+            painter.setPen(QPen(halo, 3.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(-0.5, -0.5, 0.5, 0.5), 12, 12)
+        painter.end()
+
+
+class ViewModeSwitch(QFrame):
+    """Compact capsule segmented control: 折叠 | 3条 | 全部."""
+    LABELS = {"collapsed": "折叠", "three": "3条", "all": "全部"}
+
+    def __init__(self, mode="three", theme="dark", on_change=None, parent=None, labels=None):
+        super().__init__(parent)
+        self.setObjectName("ViewModeSwitch")
+        self.labels = dict(labels or self.LABELS)
+        self.mode = mode
+        self.theme = theme
+        self.on_change = on_change
+        row = QHBoxLayout(self)
+        row.setContentsMargins(2, 2, 2, 2)
+        row.setSpacing(0)
+        self.buttons = {}
+        for key, text in self.labels.items():
+            btn = QPushButton(text)
+            btn.setCheckable(True)
+            btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            btn.clicked.connect(lambda _=False, k=key: self.select(k))
+            row.addWidget(btn)
+            self.buttons[key] = btn
+        self.set_theme(theme)
+
+    def select(self, mode, notify=True):
+        self.mode = mode
+        for key, btn in self.buttons.items():
+            btn.setChecked(key == mode)
+        if notify and self.on_change:
+            self.on_change(mode)
+
+    def set_count(self, total):
+        base = self.labels["all"]
+        self.buttons["all"].setText(f"{base} {total}" if total else base)
+
+    def set_theme(self, theme):
+        self.theme = theme
+        p = pal(theme)
+        a = accent_colors()[0]
+        self.setStyleSheet(
+            f"QFrame#ViewModeSwitch {{ background: {p['control']}; border: 1px solid {p['control_border']}; border-radius: 10px; }}"
+            f" QPushButton {{ color: {p['muted']}; background: transparent; border: none; border-radius: 8px;"
+            f" padding: 1px 7px; font-family: {UI_FONT_CSS}; font-size: 10px; min-height: 15px; }}"
+            f" QPushButton:hover {{ color: {p['text']}; }}"
+            f" QPushButton:checked {{ color: #FFFFFF; background: {a}; font-weight: 700; }}")
+        self.select(self.mode, notify=False)
+
+
+class FavoriteChannelCard(GlassFrame):
+    """⭐ favourite channel: server icon + #name, 折叠/3条/全部, ×; pinned entry; feed."""
+    EXPANDED_MAX_HEIGHT = 260
+
+    def __init__(self, channel_id, theme="dark", parent=None, on_remove=None, on_unpin=None,
+                 mode="three", on_mode=None):
+        super().__init__(parent, theme=theme, accent=accent_colors()[0], radius=14.0, bar=False)
+        self.channel_id = channel_id
+        self.mode = mode
+        self.on_mode = on_mode
+        self.messages = []
+        self.title_text = f"#{channel_id}"
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 8, 8)
+        layout.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        self.icon_label = QLabel()
+        self.icon_label.setFixedSize(16, 16)
+        self.title = ElidedLabel(min_chars=8)
+        self.mode_switch = ViewModeSwitch(mode, theme, on_change=self.set_mode)
+        self.remove_button = GlassIconButton("close", "×", "移除收藏", theme=theme, size=20)
+        if on_remove:
+            self.remove_button.clicked.connect(lambda: on_remove(self.channel_id))
+        head.addWidget(self.icon_label, 0)
+        head.addWidget(self.title, 1)
+        head.addWidget(self.mode_switch, 0)
+        head.addWidget(self.remove_button, 0)
+        layout.addLayout(head)
+        self.pin_bar = PinnedEntryBar(theme, on_unpin=(lambda: on_unpin(self.channel_id)) if on_unpin else None)
+        layout.addWidget(self.pin_bar)
+        self.recent_box = QWidget()
+        self.recent_box.setStyleSheet("background: transparent;")
+        self.recent_layout = QVBoxLayout(self.recent_box)
+        self.recent_layout.setContentsMargins(0, 0, 0, 0)
+        self.recent_layout.setSpacing(4)
+        layout.addWidget(self.recent_box)
+        self.all_scroll = QScrollArea()
+        self.all_scroll.setWidgetResizable(True)
+        self.all_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.all_box = QWidget()
+        self.all_box.setStyleSheet("background: transparent;")
+        self.all_layout = QVBoxLayout(self.all_box)
+        self.all_layout.setContentsMargins(0, 0, 4, 0)
+        self.all_layout.setSpacing(4)
+        self.all_scroll.setWidget(self.all_box)
+        self.all_scroll.hide()
+        layout.addWidget(self.all_scroll)
+        self.empty_label = _label("暂无消息，连接后会自动拉取近期历史", wrap=True)
+        layout.addWidget(self.empty_label)
+        self.set_theme(theme)
+
+    @property
+    def expanded(self):
+        return self.mode == "all"
+
+    @staticmethod
+    def _fill(layout, messages, theme):
+        while layout.count():
+            widget = layout.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()          # deleteLater alone leaves it painted until the next event loop
+                widget.setParent(None)
+                widget.deleteLater()
+        for m in messages:
+            layout.addWidget(FavoriteMessageRow(m, theme))
+
+    def set_data(self, title, guild_icon, pin, messages, mode=None):
+        self.title_text = title
+        self.title.setText(title)
+        self.title.setToolTip(title)
+        if guild_icon is not None and not guild_icon.isNull():
+            self.icon_label.setPixmap(guild_icon)
+        if mode:
+            self.mode = mode
+            self.mode_switch.select(mode, notify=False)
+        self.pin_bar.set_message(pin)
+        self.messages = list(messages)
+        self._render_rows()
+
+    def set_guild_icon(self, pixmap):
+        if pixmap is not None and not pixmap.isNull():
+            self.icon_label.setPixmap(pixmap)
+
+    def set_mode(self, mode):
+        """折叠: title (+ pinned entry) only; 3条: pinned + latest 3; 全部: scrollable history."""
+        if mode == self.mode:
+            return
+        self.mode = mode
+        self.mode_switch.select(mode, notify=False)
+        self._render_rows()
+        if self.on_mode:
+            self.on_mode(self.channel_id, mode)
+
+    def _render_rows(self):
+        from favorites import COLLAPSED_COUNT
+        total = len(self.messages)
+        self.mode_switch.set_count(total)
+        show_recent = self.mode == "three"
+        show_all = self.mode == "all"
+        self._fill(self.recent_layout, self.messages[:COLLAPSED_COUNT] if show_recent else [], self.theme)
+        self._fill(self.all_layout, self.messages if show_all else [], self.theme)
+        self.recent_box.setVisible(show_recent and total > 0)
+        self.all_scroll.setVisible(show_all and total > 0)
+        if show_all and total:
+            self.all_layout.addStretch()
+            self.all_box.adjustSize()
+            self.all_scroll.setFixedHeight(min(self.EXPANDED_MAX_HEIGHT, self.all_box.sizeHint().height() + 4))
+        self.empty_label.setVisible(self.mode != "collapsed" and total == 0 and not self.pin_bar.message)
+
+    def set_theme(self, theme):
+        self.theme = theme
+        self.accent = accent_colors()[0]
+        p = pal(theme)
+        self.remove_button.set_theme(theme)
+        self.mode_switch.set_theme(theme)
+        self.title.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent;")
+        self.empty_label.setStyleSheet(f"color: {p['subtle']}; font-size: 11px; background: transparent;")
+        self.all_scroll.setStyleSheet(scrollbar_qss(theme))
+        self.pin_bar.set_theme(theme)
+        for layout in (self.recent_layout, self.all_layout):
+            for i in range(layout.count()):
+                w = layout.itemAt(i).widget()
+                if isinstance(w, FavoriteMessageRow):
+                    w.set_theme(theme)
+        self.update()
+
+
+class FavoritesSection(QFrame):
+    """「⭐ Favorite」: header with the global 折叠 / 3个 / 全部 switch and +, then one glass
+    card per favourite channel. Vertically it is exactly as tall as its content (never
+    stretched); the cards sit directly under the header, top-aligned."""
+    SECTION_LABELS = {"collapsed": "折叠", "three": "3个", "all": "全部"}
+    SHOWN_IN_THREE = 3
+
+    def __init__(self, theme="dark", parent=None, on_add=None, mode="all", on_mode=None):
+        super().__init__(parent)
+        self.theme = theme
+        self.cards = {}
+        self.order = []
+        self.mode = mode if mode in self.SECTION_LABELS else "all"
+        self.on_mode = on_mode
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        self.title = _label("⭐ Favorite")
+        self.mode_switch = ViewModeSwitch(self.mode, theme, on_change=self.set_mode, labels=self.SECTION_LABELS)
+        self.add_button = GlassIconButton("plus", "+", "添加收藏频道（Channel ID）", theme=theme, size=22)
+        if on_add:
+            self.add_button.clicked.connect(on_add)
+        head.addWidget(self.title, 0)
+        head.addStretch(1)
+        head.addWidget(self.mode_switch, 0)
+        head.addWidget(self.add_button, 0)
+        layout.addLayout(head)
+        self.empty_hint = _label("点击右侧 + 添加带单频道 ID，开单消息会自动高亮置顶", wrap=True)
+        layout.addWidget(self.empty_hint)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.box = QWidget()
+        self.box.setStyleSheet("background: transparent;")
+        self.cards_layout = QVBoxLayout(self.box)
+        self.cards_layout.setContentsMargins(0, 0, 4, 0)
+        self.cards_layout.setSpacing(8)
+        self.cards_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.scroll.setWidget(self.box)
+        layout.addWidget(self.scroll)
+        self.max_height = 320
+        self.set_theme(theme)
+
+    def card(self, channel_id):
+        return self.cards.get(channel_id)
+
+    def visible_card_ids(self) -> list:
+        if self.mode == "collapsed":
+            return []
+        return self.order[:self.SHOWN_IN_THREE] if self.mode == "three" else list(self.order)
+
+    def set_mode(self, mode):
+        """Global view: 折叠 = header only, 3个 = first 3 cards, 全部 = every card."""
+        if mode not in self.SECTION_LABELS:
+            return
+        changed = mode != self.mode
+        self.mode = mode
+        self.mode_switch.select(mode, notify=False)
+        self.apply_mode()
+        if changed and self.on_mode:
+            self.on_mode(mode)
+
+    def apply_mode(self):
+        shown = set(self.visible_card_ids())
+        for cid, card in self.cards.items():
+            card.setVisible(cid in shown)
+        has_cards = bool(self.order)
+        self.empty_hint.setVisible(not has_cards and self.mode != "collapsed")
+        self.scroll.setVisible(has_cards and self.mode != "collapsed")
+        self.mode_switch.set_count(len(self.order))
+        self.fit_height()
+
+    def sync_cards(self, channel_ids, on_remove, on_unpin, on_mode=None, modes=None):
+        for cid in list(self.cards):
+            if cid not in channel_ids:
+                card = self.cards.pop(cid)
+                self.cards_layout.removeWidget(card)
+                card.hide()
+                card.deleteLater()
+        for index, cid in enumerate(channel_ids):
+            card = self.cards.get(cid)
+            if card is None:
+                card = FavoriteChannelCard(cid, self.theme, on_remove=on_remove, on_unpin=on_unpin,
+                                           mode=(modes or {}).get(cid, "three"), on_mode=on_mode)
+                self.cards[cid] = card
+            self.cards_layout.insertWidget(index, card)
+        self.order = list(channel_ids)
+        self.apply_mode()
+
+    def content_height(self) -> int:
+        """Height the visible cards need at the current width (word-wrap aware)."""
+        width = self.scroll.viewport().width() if self.scroll.isVisible() else self.width()
+        width = max(120, width or self.width() or 360)
+        layout = self.cards_layout
+        if layout.hasHeightForWidth():
+            return layout.heightForWidth(width)
+        return layout.sizeHint().height()
+
+    def fit_height(self):
+        """Exactly as tall as the visible cards, up to max_height (then it scrolls)."""
+        if not self.scroll.isVisibleTo(self) and not self.scroll.isVisible():
+            self.scroll.setFixedHeight(0)
+        else:
+            self.scroll.setFixedHeight(max(24, min(self.content_height() + 2, self.max_height)))
+        self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.oldSize().width() != event.size().width():
+            QTimer.singleShot(0, self.fit_height)   # wrapped text changes height with the width
+
+    def set_max_height(self, value):
+        self.max_height = max(120, int(value))
+        self.fit_height()
+
+    def set_theme(self, theme):
+        self.theme = theme
+        p = pal(theme)
+        a = accent_colors()[0]
+        self.title.setStyleSheet(f"color: {a if theme == 'dark' else QColor(a).darker(120).name()};"
+                                 f" font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent;")
+        self.empty_hint.setStyleSheet(f"color: {p['subtle']}; font-size: 11px; background: transparent;")
+        self.add_button.set_theme(theme)
+        self.mode_switch.set_theme(theme)
+        self.scroll.setStyleSheet(scrollbar_qss(theme))
+        for card in self.cards.values():
+            card.set_theme(theme)
+
+
+class AddFavoriteDialog(QDialog):
+    """Lightweight glass prompt: Channel ID + optional label."""
+    RADIUS = 16.0
+
+    def __init__(self, parent=None, theme="dark"):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self.setFixedWidth(340)
+        self.theme = theme
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 14, 18, 16)
+        layout.setSpacing(10)
+        self.title = QLabel("⭐ 添加收藏频道")
+        layout.addWidget(self.title)
+        self.channel_input = QLineEdit()
+        self.channel_input.setPlaceholderText("Channel ID（必填，纯数字）")
+        self.label_input = QLineEdit()
+        self.label_input.setPlaceholderText("备注名（可选）")
+        self.error = QLabel("")
+        layout.addWidget(self.channel_input)
+        layout.addWidget(self.label_input)
+        layout.addWidget(self.error)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.cancel_btn = QPushButton("取消")
+        self.cancel_btn.clicked.connect(self.reject)
+        self.ok_btn = QPushButton("添加")
+        self.ok_btn.setDefault(True)
+        self.ok_btn.clicked.connect(self.try_accept)
+        row.addWidget(self.cancel_btn)
+        row.addWidget(self.ok_btn)
+        layout.addLayout(row)
+        self.set_theme(theme)
+        theme_bus().changed.connect(self.set_theme)
+
+    def set_theme(self, theme):
+        self.theme = theme
+        self.setStyleSheet(dialog_qss(theme))
+        self.title.setStyleSheet(f"font-family: {UI_FONT_CSS}; font-size: 14px; font-weight: 600;")
+        self.error.setStyleSheet("color: #F43F5E; font-size: 11px;")
+        self.ok_btn.setStyleSheet(capsule_button_qss(theme, primary=True))
+        self.cancel_btn.setStyleSheet(capsule_button_qss(theme))
+        if win_glass.is_blurred(self):
+            win_glass.apply(self, theme)
+        self.update()
+
+    def values(self):
+        return self.channel_input.text().strip(), self.label_input.text().strip()
+
+    def try_accept(self):
+        from favorites import valid_channel_id
+        if not valid_channel_id(self.values()[0]):
+            self.error.setText("请输入有效的 Channel ID（纯数字）")
+            return
+        self.accept()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent is not None:
+            g = parent.frameGeometry()
+            self.move(g.center().x() - self.width() // 2, g.top() + 80)
+        win_glass.apply(self, self.theme)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                    win_glass.outer_radius(self, self.RADIUS), self.theme, blurred=win_glass.is_blurred(self))
+        painter.end()
+
+
+class MessageToast(QWidget):
+    """Separate new-message pop-up: glass card next to the panel / edge tab.
+    Auto-hides after the configured stay time (toast_duration, default 3 min; 0 = until ×).
+    Clicking expands the panel; a newer message replaces it with a fresh countdown."""
+    RADIUS = 16.0
+
+    def __init__(self, parent_window, parsed: dict, time_str: str = ""):
+        super().__init__()
+        self.parent_window = parent_window
+        self.parsed = parsed
+        self.theme = getattr(parent_window, "theme", "dark")
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
+                            Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        p = pal(self.theme)
+
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        self.card = card = GlassFrame(self, theme=self.theme, accent=parsed.get("accent") or accent_colors()[0],
+                                      radius=self.RADIUS, fills_window=True)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 10, 12, 10)
+        layout.setSpacing(4)
+
+        snippet = (parsed.get("content") or "").replace("\n", " ").strip()
+        if not snippet and parsed.get("attachments"):
+            snippet = "发送了附件"
+        if len(snippet) > 60:
+            snippet = snippet[:60] + "…"
+        ts = format_card_timestamps(parsed.get("timestamp") or time_str)
+
+        row1 = QHBoxLayout()
+        self.title_label = title = QLabel(parsed.get("channel_name") or f"#{parsed.get('channel_id', '')}")
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 600; background: transparent;")
+        row1.addWidget(title)
+        row1.addStretch()
+        self.time_label = time_label = QLabel(ts["et_compact"])
+        time_label.setStyleSheet(f"color: {p['muted']}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent;")
+        row1.addWidget(time_label)
+        self.close_button = GlassIconButton("close", "×", "关闭提示", theme=self.theme, size=20)
+        self.close_button.clicked.connect(self.close)
+        row1.addWidget(self.close_button)
+        layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        self.author_label = author = QLabel(parsed.get("author_name") or "未知作者")
+        author.setTextFormat(Qt.TextFormat.PlainText)
+        accent = QColor(parsed.get("accent") or accent_colors()[0])
+        name_color = accent.lighter(135).name() if self.theme == "dark" else accent.darker(125).name()
+        author.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: 11px; font-weight: 600; background: transparent;")
+        row2.addWidget(author)
+        self.preview_label = preview = QLabel(snippet)
+        preview.setTextFormat(Qt.TextFormat.PlainText)
+        preview.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
+        row2.addWidget(preview, 1)
+        layout.addLayout(row2)
+        main_layout.addWidget(card)
+
+        self.setFixedSize(372, 76)
+        self.position_near_parent()
+        theme_bus().changed.connect(self.apply_theme)
+        self.hide_timer = QTimer(self)
+        self.hide_timer.setSingleShot(True)
+        self.hide_timer.timeout.connect(self.close)
+
+    def restart_countdown(self, ms: int):
+        """Auto-hide after ms (restarted by every new message); 0 = stay until ×."""
+        self.hide_timer.stop()
+        if ms > 0:
+            self.hide_timer.start(ms)
+
+    def apply_theme(self, theme):
+        """Follow the main window's dark/light switch while the pop-up is open."""
+        self.theme = theme
+        p = pal(theme)
+        self.card.theme = theme
+        self.close_button.set_theme(theme)
+        self.title_label.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 600; background: transparent;")
+        self.time_label.setStyleSheet(f"color: {p['muted']}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent;")
+        accent = QColor(self.parsed.get("accent") or accent_colors()[0])
+        name_color = accent.lighter(135).name() if theme == "dark" else accent.darker(125).name()
+        self.author_label.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: 11px; font-weight: 600; background: transparent;")
+        self.preview_label.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
+        if win_glass.is_blurred(self):
+            win_glass.apply(self, theme)
+        self.card.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        win_glass.apply(self, self.theme)
+        QTimer.singleShot(20, lambda: self.raise_() if self.isVisible() else None)
+
+    def position_near_parent(self):
+        screen = self.parent_window.screen() or QApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen else QRect(0, 0, 1440, 900)
+        is_left = self.parent_window.is_left_dock()
+        if getattr(self.parent_window, "_compact", True):
+            x = geo.left() + EdgeTab.WIDTH + 8 if is_left else geo.right() - EdgeTab.WIDTH - self.width() - 8
+        elif is_left:
+            x = min(self.parent_window.x() + self.parent_window.width() + 10, geo.right() - self.width() - 10)
+        else:
+            x = max(geo.left() + 10, self.parent_window.x() - self.width() - 10)
+        y = max(geo.top() + 10, min(self.parent_window.y(), geo.bottom() - self.height() - 10))
+        self.move(x, y)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            if getattr(self.parent_window, "_compact", False):
+                self.parent_window.expand_panel()
+            else:
+                self.parent_window.show()
+                self.parent_window.bring_to_front()
+            self.close()
+
+
+class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
+    """
+    Discord 多频道监听主窗口浮窗
+    """
+    KEEP_MESSAGES = 500
+    def __init__(self):
+        super().__init__()
+        self.config = load_config()
+        self.theme = self.config.get("theme", "dark")
+        # Unread live messages (WeChat-style badge on the edge tab); history never counts.
+        self.unread_count = 0
+        self._counted_ids = set()
+        self.self_user = {}             # logged-in account from READY
+        self._self_avatar_url = ""
+        self._self_avatar = None
+        self._connected = False
+        self._compact = False
+        self._pinned = not self.config.get("auto_hide", not self.config.get("fixed_expanded", True))
+        self._dragging = False
+        self._drag_start_pos = QPoint()
+        self._resize_edges = Qt.Edge(0)       # manual-resize fallback state
+        self._resize_start_geo = QRect()
+        self._resize_start_pos = QPoint()
+        self._settings_open = False
+        self._changing_geometry = False
+        self._closing = False
+        self.dc_client = None
+        self.seen_message_ids = set()
+        self._active_toast = None
+        self.history = HistoryStore(HISTORY_DB_PATH)
+        self.names = NameCache(NAMES_PATH)
+        self._names_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="names")
+        self._avatar_pixmaps = {}
+        self._history_executor = ThreadPoolExecutor(max_workers=1)
+        self._history_cancel = threading.Event()
+        self._generation = 0
+        self._sync_id = 0
+        self._loading_history = False
+        self._history_ok = False
+        self._monitoring_halted = False
+        self._history_guard = {"reason": ""}
+        self._pending_messages = []
+        self._visible_days = recent_trading_days()
+
+        self.bridge = Bridge()
+        self.bridge.new_signal.connect(self.handle_incoming_signal)
+        self.bridge.status_update.connect(self.update_status)
+        self.bridge.connection_status.connect(self._connection_status)
+        self.bridge.history_ready.connect(self._history_ready)
+        self.bridge.names_updated.connect(self._names_updated)
+        self.bridge.avatar_ready.connect(self._avatar_ready)
+        self.avatars = AvatarDownloader(on_ready=lambda url, data: self.bridge.avatar_ready.emit(url, data))
+        # Images: downloaded on worker threads as soon as a message arrives (signed CDN links expire).
+        self.images = ImageCache(on_ready=self._image_downloaded, cache_dir=IMAGE_CACHE_DIR)
+        ImageThumb.cache = self.images
+        # Bound method (not a lambda): queued cross-thread calls die with the window.
+        self.bridge.image_ready.connect(self._image_ready)
+        self.bridge.self_user_ready.connect(self._self_user_ready)
+        DiscordMessageCard.name_cache = self.names
+        DiscordMessageCard.avatar_provider = self._avatar_pixmap
+        DiscordMessageCard.guild_icon_provider = self._guild_icon_pixmap
+        self._guild_icons = {}
+        set_accent(self.config.get("accent"))
+        set_icon_choice(self.config.get("app_icon"))
+        self.favorites = FavoritesModel(normalize_favorites(self.config.get("favorite_channels"),
+                                                            self.config.get("alert_channel_ids", "")),
+                                        self.config.get("favorite_pins"), self.config.get("favorite_unpinned"),
+                                        self.config.get("favorite_modes"))
+
+        self.init_ui()
+
+        # 贴边自动收起 / 悬停展开计时器
+        self._expand_timer = QTimer(self)
+        self._expand_timer.setSingleShot(True)
+        self._expand_timer.setInterval(300)
+        self._expand_timer.timeout.connect(self._expand_if_hovered)
+
+        self._collapse_timer = QTimer(self)
+        self._collapse_timer.setSingleShot(True)
+        self._collapse_timer.setInterval(800)
+        self._collapse_timer.timeout.connect(self._collapse_if_outside)
+
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setInterval(80)
+        self._hover_timer.timeout.connect(self.check_cursor_hover)
+        self._hover_timer.start()
+
+        # 美盘时段检查定时器
+        self.market_check_timer = QTimer(self)
+        self.market_check_timer.timeout.connect(self.check_market_status)
+        self.market_check_timer.start(60000)
+
+
+        # 启动贴边状态与监控服务：启动时先完整展示 4 秒让用户看到监控就绪，随后若鼠标未在面板内再自动收起
+        if not self._pinned:
+            QTimer.singleShot(4000, self._collapse_if_outside)
+        self.start_monitoring()
+
+    def init_ui(self):
+        # Not a Tool window: it gets a taskbar button, can be minimized/restored,
+        # and counts as a real top-level window (closing a dialog no longer quits the app).
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint |
+            Qt.WindowType.WindowStaysOnTopHint |
+            Qt.WindowType.WindowMinimizeButtonHint
+        )
+        self.setWindowTitle("Discord Monitor")
+        self.setWindowIcon(app_icon())
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        init_w, init_h = window_size_from_config(self.config)
+        self.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+        self.resize(init_w, init_h)
+        self.setMouseTracking(True)
+        # Save the size shortly after a resize ends (system resizes send no mouse release).
+        self._size_save_timer = QTimer(self)
+        self._size_save_timer.setSingleShot(True)
+        self._size_save_timer.setInterval(400)
+        self._size_save_timer.timeout.connect(self.save_window_size)
+        self.setWindowOpacity(1.0)
+
+        main_layout = QVBoxLayout(self)
+        # With native blur the window is the glass itself (no shadow margin); otherwise
+        # a 10px margin leaves room for the painted drop shadow.
+        self._panel_margin = 10
+        main_layout.setContentsMargins(self._panel_margin, self._panel_margin, self._panel_margin, self._panel_margin)
+
+        # 液态玻璃主面板
+        self.card = GlassBackgroundCard(self, theme=self.theme)
+
+        # 弥散柔和外框阴影
+        self.card_shadow = QGraphicsDropShadowEffect(self)
+        self.card_shadow.setBlurRadius(28)
+        self.card_shadow.setColor(pal(self.theme)["shadow"])
+        self.card_shadow.setOffset(0, 8)
+        self.card.setGraphicsEffect(self.card_shadow)
+
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(16, 14, 16, 12)
+        card_layout.setSpacing(8)   # compact, fixed gaps; extra height goes to the message stream only
+
+        # 标题栏
+        title_bar = QHBoxLayout()
+        title_bar.setSpacing(8)
+
+        self.header_icon = HeaderAvatar()
+        self.title_lbl = ElidedLabel("Discord Monitor", min_chars=len("Discord Monitor"))
+        self.status_dot = StatusDot(color="#64748B")
+        self.status_text = QLabel("正在连接...")
+        self.status_text.setStyleSheet("color: #64748B; font-size: 10px;")
+
+        def icon_button(kind, text, tip, slot, checkable=False):
+            btn = GlassIconButton(kind, text, tip, theme=self.theme, size=24)
+            if checkable:
+                btn.setCheckable(True)
+            btn.clicked.connect(slot)
+            return btn
+
+        self.theme_btn = icon_button("sun" if self.theme == "dark" else "moon", "", "切换深色 / 浅色模式", self.toggle_theme)
+        self.pin_btn = icon_button("pin", "", "钉选：固定展开（默认）；取消钉选：鼠标移开后自动贴边收起", lambda: None, checkable=True)
+        self.pin_btn.setChecked(self._pinned)
+        self.pin_btn.toggled.connect(self.set_pinned)
+        self.clear_btn = clear_btn = icon_button("clear", "", "清空当前消息流（消息会一直保留，直到点这里）", self.clear_messages)
+        self.read_btn = read_btn = icon_button("read", "", "一键已读所有消息（不清除消息记录）", self.mark_all_read)
+        cfg_btn = self.cfg_btn = icon_button("settings", "", "设置", self.show_settings)
+        self.min_btn = min_btn = icon_button("minimize", "−", "缩小到任务栏", self.minimize_to_taskbar)
+        self.close_btn = close_btn = icon_button("close", "×", "完全退出（断开连接并结束进程）", self.quit_app)
+        self.header_buttons = [self.theme_btn, self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
+
+        title_bar.setSpacing(4)
+        # icon | status dot (own slot, never over the text) | title (stretch) | 6 buttons (24px, 4px gap)
+        self.title_lbl.setToolTip("Discord Monitor")
+        self.status_dot.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        title_bar.addWidget(self.header_icon, 0)
+        title_bar.addWidget(self.status_dot, 0)
+        title_bar.addWidget(self.title_lbl, 1)
+        for btn in self.header_buttons:
+            title_bar.addWidget(btn, 0)
+
+        card_layout.addLayout(title_bar)
+        # The card covers the whole window when native blur is on: watch it for edge hover/press.
+        self.card.setMouseTracking(True)
+        self.card.installEventFilter(self)
+
+        self.connection_notice = QLabel()
+        self.connection_notice.setWordWrap(True)
+        self.connection_notice.setStyleSheet('color: #F43F5E; font-size: 11px; background: transparent;')
+        self.connection_notice.hide()
+        card_layout.addWidget(self.connection_notice)
+        self.recover_btn = QPushButton('恢复连接')
+        self.recover_btn.setToolTip('手动恢复当前配置的连接；历史补齐仍遵守共享冷却时间')
+        self.recover_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.recover_btn.clicked.connect(lambda: self.start_monitoring(reset_safety=True))
+        self.recover_btn.hide()
+        card_layout.addWidget(self.recover_btn)
+
+        # 筛选分段标签栏容器
+        filters_box = QVBoxLayout()
+        filters_box.setSpacing(3)
+        filters_box.setContentsMargins(0, 0, 0, 3)
+
+        # 按已配置的成员 / 服务器筛选（「全部」= 不筛选）
+        row_f = QHBoxLayout()
+        row_f.setSpacing(6)
+        row_f.setContentsMargins(0, 0, 0, 0)
+        self.filter_labels = []
+        self.member_filter_combo = QComboBox()
+        self.server_filter_combo = QComboBox()
+        for text, combo in (("成员:", self.member_filter_combo), ("服务器:", self.server_filter_combo)):
+            lbl = QLabel(text)
+            self.filter_labels.append(lbl)
+            combo.setFixedHeight(28)
+            combo.setMinimumWidth(64)
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(4)
+            combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            row_f.addWidget(lbl)
+            row_f.addWidget(combo, 1)
+        self.member_filter_combo.currentIndexChanged.connect(self._filter_combo_changed)
+        self.server_filter_combo.currentIndexChanged.connect(self._filter_combo_changed)
+        filters_box.addLayout(row_f)
+        self.reload_filter_options()
+
+        card_layout.addLayout(filters_box)
+        self.update_filter_buttons_style()
+
+        # ⭐ 收藏频道: below the filters, above the message stream.
+        self.favorites_section = FavoritesSection(self.theme, on_add=self.prompt_add_favorite,
+                                                  mode=self.config.get("favorite_section_mode", "all"),
+                                                  on_mode=self.set_favorite_section_mode)
+        card_layout.addWidget(self.favorites_section, 0)
+
+        # 滚动区域
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet(scrollbar_qss(self.theme))
+
+        self.signals_container = QWidget()
+        self.signals_container.setStyleSheet("background: transparent;")
+        self.signals_layout = QVBoxLayout(self.signals_container)
+        self.signals_layout.setContentsMargins(0, 0, 0, 0)
+        self.signals_layout.setSpacing(8)
+        self.signals_layout.addStretch()
+
+        self.scroll.setWidget(self.signals_container)
+        # The only stretching area: a taller window gives all new height to the message stream.
+        self.scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        card_layout.addWidget(self.scroll, 1)
+
+        # 底部状态栏 + 调整大小拉手
+        footer = QHBoxLayout()
+        footer.setContentsMargins(2, 0, 2, 0)
+        footer.setSpacing(6)
+        footer.addWidget(self.status_text)
+        self.status_text.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.market_lbl = QLabel(schedule_text(self.config))
+
+        shrinkable(self.market_lbl)
+        footer.addWidget(self.market_lbl, 1)
+        footer.addStretch()
+
+        size_grip = QSizeGrip(self)
+        size_grip.setFixedSize(14, 14)
+        footer.addWidget(size_grip)
+
+        card_layout.addLayout(footer)
+        main_layout.addWidget(self.card)
+
+        # 贴边折叠胶囊标签
+        self.edge_label = EdgeTab(self)
+        self.edge_label.hide()
+        self._status_color = "#64748B"
+        self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", 55))
+        self.apply_theme_styles()
+
+        self.bring_to_front()
+
+    def bring_to_front(self):
+        """WindowStaysOnTopHint keeps it above normal windows; this re-raises it."""
+        QTimer.singleShot(20, lambda: (self.raise_(), self.activateWindow()) if self.isVisible() else None)
+
+    def check_market_status(self):
+        """Minute tick: refresh schedule labels and day window. Never disconnects."""
+        self.market_lbl.setText(schedule_text(self.config))
+        days = recent_trading_days()
+        if days != self._visible_days:
+            self._visible_days = days
+            self._rebuild_history()
+        if self.dc_client is None and not self._monitoring_halted:
+            self.start_monitoring()
+        elif self.status_text.text() in ("监听中", "静默监听"):
+            self.status_text.setText(status_label(self.config))
+
+    def update_status(self, text: str):
+        halted = '已停止' in text
+        waiting = '等待网络恢复' in text
+        self.connection_notice.setText(text if halted or waiting else '')
+        self.connection_notice.setVisible(halted or waiting)
+        self.recover_btn.setVisible(halted)
+        self.status_dot.setToolTip(text)
+        self.status_text.setToolTip(text)
+        if "已停止" in text:
+            self._set_status_color("#F43F5E")
+            self.status_text.setText("已停止自动监听")
+            self.status_text.setStyleSheet("color: #F43F5E; font-size: 10px; font-weight: 600;")
+        elif "🟢" in text or "已连接" in text or "实时监控中" in text:
+            self._set_status_color("#10B981")
+            self.status_text.setText(status_label(self.config))
+            self.status_text.setStyleSheet("color: #10B981; font-size: 10px; font-weight: 600;")
+        elif "鉴权失败" in text or "Token" in text:
+            self._set_status_color("#F43F5E")
+            self.status_text.setText("Token无效")
+            self.status_text.setStyleSheet("color: #F43F5E; font-size: 10px; font-weight: 600;")
+        elif waiting or "断开" in text or "重试" in text or "重连" in text:
+            self._set_status_color("#F59E0B")
+            self.status_text.setText("等待恢复" if waiting else "重连中")
+            self.status_text.setStyleSheet("color: #F59E0B; font-size: 10px; font-weight: 600;")
+        else:
+            self._set_status_color("#64748B")
+            self.status_text.setText("连接中")
+            self.status_text.setStyleSheet("color: #64748B; font-size: 10px;")
+        self.update_edge_label()   # after the connection state is known (avatar vs red dot)
+        self.update_header_identity()
+
+    def _set_status_color(self, color):
+        # Green = connected: the edge tab shows the account avatar, anything else the red dot.
+        self._connected = color == "#10B981"
+        self._status_color = LIVE_GREEN if color == "#10B981" else color
+        self.status_dot.set_color(self._status_color)
+
+    def set_pinned(self, pinned: bool):
+        self._pinned = pinned
+        self.pin_btn.setChecked(pinned)
+        self.config["fixed_expanded"] = pinned
+        self.config["auto_hide"] = not pinned
+        save_config(self.config)
+        if pinned and self._compact:
+            self.expand_panel()
+
+    def get_channel_group_ids(self) -> list:
+        value = self.config.get("channel_ids") or self.config.get("additional_channels", "")
+        return parse_channel_ids(value)
+
+    def get_alert_channel_ids(self) -> list:
+        """Favourite (signal) channels; name kept for older callers."""
+        return self.favorites.ids()
+
+    def get_monitored_channel_ids(self) -> list:
+        """Channels the Gateway always forwards and history backfill covers
+        (channel groups + favourite channels)."""
+        ids = self.get_channel_group_ids()
+        return ids + [c for c in self.get_alert_channel_ids() if c not in ids]
+
+    def reload_filter_options(self):
+        """Rebuild the member/server dropdowns from the configured watch slots."""
+        watches = active_watches(self.config.get("member_watches"))
+        members, servers = [], []
+        for watch in watches:
+            servers.append(watch["guild_id"])
+            members.extend(m.strip() for m in watch["members"].split(",") if m.strip())
+        members = list(dict.fromkeys(members))
+        servers = list(dict.fromkeys(servers))
+        for combo, items, key in ((self.member_filter_combo, members, "member_filter"),
+                                  (self.server_filter_combo, servers, "server_filter")):
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("全部", "ALL")
+            for item in items:
+                if key == "server_filter":
+                    label = self.names.guild_name(item) or item
+                else:
+                    label = self.names.user_name(item) or item
+                combo.addItem(label, item)
+            wanted = self.config.get(key, "ALL")
+            idx = combo.findData(wanted)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            combo.blockSignals(False)
+        self.member_filter = self.member_filter_combo.currentData() or "ALL"
+        self.server_filter = self.server_filter_combo.currentData() or "ALL"
+
+    def _filter_combo_changed(self, *_):
+        self.member_filter = self.member_filter_combo.currentData() or "ALL"
+        self.server_filter = self.server_filter_combo.currentData() or "ALL"
+        self.config["member_filter"] = self.member_filter
+        self.config["server_filter"] = self.server_filter
+        save_config(self.config)
+        self.apply_source_filter()
+
+    def update_filter_buttons_style(self):
+        qss = combo_qss(self.theme)
+        for combo in (getattr(self, "member_filter_combo", None), getattr(self, "server_filter_combo", None)):
+            if combo is not None:
+                combo.setStyleSheet(qss)
+
+    @staticmethod
+    def card_matches_filters(widget, member_filter: str, server_filter: str) -> bool:
+        if member_filter == "ALL" and server_filter == "ALL":
+            return True
+        if getattr(widget, "source", None) != "MEMBER":
+            return False
+        if server_filter != "ALL" and getattr(widget, "guild_id", "") != server_filter:
+            return False
+        if member_filter != "ALL":
+            message = getattr(widget, "message", {}) or {}
+            author = message.get("author") or {}
+            keys = {str(author.get(k) or "").strip().lower() for k in ("id", "username", "global_name")} if isinstance(author, dict) else set()
+            if member_filter.strip().lower() not in keys:
+                return False
+        return True
+
+    def apply_source_filter(self):
+        member_f = getattr(self, "member_filter", "ALL")
+        server_f = getattr(self, "server_filter", "ALL")
+        for i in range(self.signals_layout.count()):
+            item = self.signals_layout.itemAt(i)
+            w = item.widget() if item else None
+            if not w or not getattr(w, "source", None):
+                continue
+            w.setVisible(self.card_matches_filters(w, member_f, server_f))
+
+    def toggle_theme(self):
+        self.config["theme"] = "light" if self.theme == "dark" else "dark"
+        save_config(self.config)
+        self.apply_appearance()
+
+    def apply_appearance(self, icon_changed=False):
+        """Single entry point for theme / accent / icon / background: restyles the main
+        window and its cards, then notifies the pop-up, settings dialog and edge tab."""
+        self.theme = self.config.get("theme", "dark")
+        set_accent(self.config.get("accent"))
+        set_icon_choice(self.config.get("app_icon"))
+        icon = app_icon()
+        self.setWindowIcon(icon)
+        app = QApplication.instance()
+        if app is not None:
+            app.setWindowIcon(icon)
+        self.header_icon.refresh_icon()
+        self.edge_label.refresh_icon()
+        self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", 55))
+        self.apply_theme_styles()
+        for i in range(self.signals_layout.count()):
+            item = self.signals_layout.itemAt(i)
+            if item and item.widget() and hasattr(item.widget(), "set_theme"):
+                item.widget().set_theme(self.theme)
+        theme_bus().changed.emit(self.theme)
+        if icon_changed:
+            update_shortcut_icons_async(current_icon_ico())
+
+    # ---------------------------------------------------------------- ⭐ favourite channels
+    def persist_favorites(self, save=True):
+        cfg = self.favorites.to_config()
+        changed = any(self.config.get(k) != v for k, v in cfg.items()) or "alert_channel_ids" in self.config
+        self.config.update(cfg)
+        self.config.pop("alert_channel_ids", None)
+        if save and changed:
+            save_config(self.config)
+
+    def add_favorite_message(self, message: dict):
+        pin_changed = self.favorites.add_message(message)
+        if message.get("_history_load"):
+            return   # rendered once after the replay
+        self._request_names([message.get("guild_id")], [str(message.get("channel_id") or "")])
+        self.render_favorites(str(message.get("channel_id") or ""))
+        if pin_changed:
+            self.persist_favorites()
+
+    def favorite_title(self, channel_id) -> str:
+        name = self.names.channel_name(channel_id)
+        title = f"#{name}" if name else f"#{channel_id}"
+        label = self.favorites.label(channel_id)
+        return f"{title} · {label}" if label else title
+
+    def render_favorites(self, only_channel=None):
+        section = self.favorites_section
+        ids = self.favorites.ids()
+        section.sync_cards(ids, self.remove_favorite, self.unpin_favorite, self.set_favorite_mode,
+                           {cid: self.favorites.mode(cid) for cid in ids})
+        for cid in ids:
+            if only_channel and cid != only_channel:
+                continue
+            guild = self.favorites.guilds.get(cid, "")
+            icon = self._guild_icon_pixmap(guild) if guild else None
+            section.card(cid).set_data(self.favorite_title(cid), icon, self.favorites.pin(cid),
+                                       self.favorites.feed(cid), self.favorites.mode(cid))
+        section.fit_height()
+
+    def prompt_add_favorite(self):
+        dlg = AddFavoriteDialog(self, self.theme)
+        if dlg.exec():
+            self.add_favorite(*dlg.values())
+
+    def add_favorite(self, channel_id, label="") -> bool:
+        if not self.favorites.add(channel_id, label):
+            return False
+        self.config["favorite_slots"] = max(int(self.config.get("favorite_slots") or 5),
+                                            len(self.favorites.ids()))
+        self.persist_favorites()
+        self.render_favorites()
+        self.start_monitoring(reset_safety=True)   # subscribe + backfill its history
+        return True
+
+    def remove_favorite(self, channel_id):
+        if self.favorites.remove(channel_id):
+            self.persist_favorites()
+            self.render_favorites()
+            self.start_monitoring(reset_safety=True)
+
+    def set_favorite_section_mode(self, mode):
+        """Global Favorite view (折叠 / 3个 / 全部), remembered across restarts."""
+        if self.config.get("favorite_section_mode") != mode:
+            self.config["favorite_section_mode"] = mode
+            save_config(self.config)
+
+    def set_favorite_mode(self, channel_id, mode):
+        if self.favorites.set_mode(channel_id, mode):
+            self.persist_favorites()
+        self.favorites_section.fit_height()
+
+    def unpin_favorite(self, channel_id):
+        if self.favorites.unpin(channel_id):
+            self.persist_favorites()
+            self.render_favorites(channel_id)
+
+    def set_favorites_from_config(self):
+        """Settings saved favourites: keep messages/pins of channels that stay."""
+        wanted = normalize_favorites(self.config.get("favorite_channels"))
+        wanted_ids = [f["channel_id"] for f in wanted]
+        for cid in [c for c in self.favorites.ids() if c not in wanted_ids]:
+            self.favorites.remove(cid)
+        for fav in wanted:
+            if not self.favorites.add(fav["channel_id"], fav["label"]):
+                for f in self.favorites.favorites:
+                    if f["channel_id"] == fav["channel_id"]:
+                        f["label"] = fav["label"]
+        self.favorites.favorites.sort(key=lambda f: wanted_ids.index(f["channel_id"]))
+        self.persist_favorites()
+
+    def show_settings(self):
+        self._settings_open = True
+        self._collapse_timer.stop()
+        self._expand_timer.stop()
+        dlg = SettingsDialog(self, self.config)
+        dlg.center_on_screen()
+        accepted = dlg.exec()
+        size = dlg.saved_size()
+        if any(self.config.get(k) != v for k, v in size.items()):
+            self.config.update(size)
+            if not accepted:
+                save_config(self.config)
+        if accepted:
+            new_cfg = dlg.get_settings()
+            icon_changed = new_cfg.get("app_icon") != self.config.get("app_icon", DEFAULT_ICON)
+            self.config.update(new_cfg)
+            save_config(self.config)
+            self.set_favorites_from_config()
+            self.apply_appearance(icon_changed=icon_changed)
+            self.setWindowOpacity(self.config.get("opacity", 0.92))
+            self.set_pinned(not self.config.get("auto_hide", False))
+            self.reload_filter_options()
+            self.start_monitoring(reset_safety=True)
+        self._settings_open = False
+        # Whatever the dialog result, keep the floating window visible and in front.
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def cursor_inside_panel(self) -> bool:
+        return self.frameGeometry().contains(QCursor.pos())
+
+    def check_cursor_hover(self):
+        if self._closing or not self.isVisible() or self._changing_geometry:
+            return
+        if self._settings_open or self._dragging:
+            self._expand_timer.stop()
+            self._collapse_timer.stop()
+            return
+        if self.cursor_inside_panel():
+            self._collapse_timer.stop()
+            if self._compact and not self._expand_timer.isActive():
+                self._expand_timer.start()
+        else:
+            self._expand_timer.stop()
+            if not self._compact and not self._pinned and not self._collapse_timer.isActive():
+                self._collapse_timer.start()
+
+    def _expand_if_hovered(self):
+        if self.cursor_inside_panel() and not self._settings_open:
+            self.expand_panel()
+
+    def _collapse_if_outside(self):
+        if not self.cursor_inside_panel() and not self._dragging:
+            self.collapse_panel()
+
+    def is_left_dock(self) -> bool:
+        return self.config.get("dock_edge", "left") == "left"
+
+    def message_count(self) -> int:
+        return sum(1 for w in self.signals_container.findChildren(QFrame)
+                   if getattr(w, "source", None) and w.parent() is self.signals_container and not w.isHidden())
+
+    def self_display_name(self) -> str:
+        user = self.self_user or {}
+        return (user.get("global_name") or "").strip() or (user.get("username") or "").strip()
+
+    def update_header_identity(self):
+        """Connected with a known account -> its avatar + name; otherwise app icon + Discord Monitor."""
+        name = self.self_display_name()
+        account = self._connected and bool(name)
+        self.header_icon.configure(account, avatar=self._self_avatar, initial=name[:1],
+                                   badge_color=self._status_color)
+        self.status_dot.setVisible(not account)     # the badge sits on the avatar instead
+        title = name if account else "Discord Monitor"
+        self.title_lbl.setText(title)
+        self.title_lbl.setToolTip(f"{title} · {self.status_text.toolTip()}" if account else title)
+
+    def update_edge_label(self):
+        paused = self._monitoring_halted or bool(self._history_guard['reason'])
+        user = self.self_user
+        initial = (user.get("global_name") or user.get("username") or "?")[:1]
+        self.edge_label.configure(self.theme, self.is_left_dock(), unread=self.unread_count,
+                                  connected=self._connected, paused=paused,
+                                  avatar=self._self_avatar, initial=initial)
+        self.edge_label.setToolTip('监控已暂停，请展开查看原因并恢复连接' if paused else self.status_text.toolTip())
+
+    def apply_theme_styles(self):
+        """(Re)style every glass element of the main window for the current theme."""
+        p = pal(self.theme)
+        self.card.set_theme(self.theme)
+        if self.card_shadow is not None:
+            self.card_shadow.setColor(p["shadow"])
+        if win_glass.is_blurred(self):
+            win_glass.apply(self, self.theme)
+        self.title_lbl.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 14px;"
+                                     " font-weight: 600; letter-spacing: 0.2px; background: transparent;")
+        self.market_lbl.setStyleSheet(f"color: {p['subtle']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent;")
+        for lbl in getattr(self, "filter_labels", []):
+            lbl.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
+        self.theme_btn.set_kind("sun" if self.theme == "dark" else "moon")
+        for btn in self.header_buttons:
+            btn.set_theme(self.theme)
+        self.recover_btn.setStyleSheet(capsule_button_qss(self.theme, primary=True))
+        self.scroll.setStyleSheet(scrollbar_qss(self.theme))
+        self.favorites_section.set_theme(self.theme)
+        self.update_filter_buttons_style()
+        self.update_edge_label()
+
+    def collapse_panel(self):
+        if self._compact or self._pinned or self._settings_open or self._closing:
+            return
+        geo = self.screen().availableGeometry()
+        self._changing_geometry = True
+        self._compact = True
+        self.card.hide()
+        self.layout().setContentsMargins(0, 0, 0, 0)
+        self.setMinimumSize(0, 0)
+        tab_w, tab_h = EdgeTab.WIDTH, EdgeTab.HEIGHT
+        self.setMaximumSize(tab_w, tab_h)
+        self.resize(tab_w, tab_h)
+        y = max(geo.top(), min(self.y(), geo.bottom() - tab_h + 1))
+
+        if self.is_left_dock():
+            self.move(geo.left(), y)
+        else:
+            self.move(geo.right() - tab_w + 1, y)
+
+        self.edge_label.setGeometry(0, 0, tab_w, tab_h)
+        self.update_edge_label()
+        self.edge_label.show()
+        self._changing_geometry = False
+        self._expand_timer.stop()
+        self._collapse_timer.stop()
+
+    def expand_panel(self):
+        if self._dragging or self._closing:
+            return
+        if self.isMinimized():
+            self.showNormal()
+        if not self._compact:
+            self.bring_to_front()
+            self.activateWindow()
+            self.raise_()
+            return
+        geo = self.screen().availableGeometry()
+        self._changing_geometry = True
+        self.edge_label.hide()
+        self.setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX)
+        self.apply_minimum_size()
+        m = self._panel_margin
+        self.layout().setContentsMargins(m, m, m, m)
+        self.card.show()
+        target_w, target_h = window_size_from_config(self.config)
+
+        if self.is_left_dock():
+            x = max(geo.left(), geo.left() - 10)
+        else:
+            x = max(geo.left(), geo.right() - target_w + 10)
+
+        y = max(geo.top(), min(self.y(), geo.bottom() - target_h + 10))
+        self.setGeometry(x, y, target_w, target_h)
+        self._compact = False
+        self.update_edge_label()
+        self._changing_geometry = False
+        self._expand_timer.stop()
+        self._collapse_timer.stop()
+        self.bring_to_front()
+        self.activateWindow()
+        self.raise_()
+
+    # ---- native glass
+    def apply_minimum_size(self):
+        """At least 380×360, and never narrower than the header really needs with the
+        current fonts / DPI / glass margins (so the title is never squeezed to "D...")."""
+        layout = self.layout()
+        need = layout.minimumSize().width() if layout is not None and not self._compact else 0
+        self.setMinimumSize(max(MIN_WINDOW_WIDTH, need), MIN_WINDOW_HEIGHT)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.apply_native_glass()
+        if not self._compact:
+            self.apply_minimum_size()
+
+    def apply_native_glass(self):
+        if win_glass.apply(self, self.theme):
+            if self._panel_margin:
+                self._panel_margin = 0
+                if not self._compact:
+                    self.layout().setContentsMargins(0, 0, 0, 0)
+                self.card.setGraphicsEffect(None)   # the blur window itself is the glass
+                self.card_shadow = None
+            self.card.update()
+            self.edge_label.update()
+
+    # ---- edge resize (8 directions) + header move
+    HEADER_DRAG_HEIGHT = 48
+
+    def in_header(self, pos) -> bool:
+        return pos.y() < self.card.y() + self.HEADER_DRAG_HEIGHT
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "card", None):
+            et = event.type()
+            if et in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+                pos = self.card.mapTo(self, event.position().toPoint())
+                if et == QEvent.Type.MouseMove:
+                    if self._resize_edges or self._dragging:
+                        self._drag_or_resize(event.globalPosition().toPoint())
+                        return True
+                    self._update_resize_cursor(pos)
+                elif et == QEvent.Type.MouseButtonPress:
+                    return self._press(pos, event)
+                else:
+                    self._release()
+            elif et == QEvent.Type.Leave and not (self._resize_edges or self._dragging):
+                self.unsetCursor()
+        return super().eventFilter(obj, event)
+
+    def _press(self, pos, event) -> bool:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        if self._compact:
+            self.expand_panel()
+            return True
+        edges = self.resize_edges_at(pos)
+        if edges:      # edges win over header move
+            self.start_resize(edges, event.globalPosition().toPoint())
+            return True
+        if self.in_header(pos):
+            win_glass.set_moving(self, True)
+            self._dragging = True
+            self._drag_start_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            return True
+        return False
+
+    def _drag_or_resize(self, global_pos):
+        if self._resize_edges:
+            self.setGeometry(self.manual_resize_geometry(global_pos))
+            return
+        new_pos = global_pos - self._drag_start_pos
+        if self._compact:
+            geo = self.screen().availableGeometry()
+            if self.is_left_dock():
+                new_pos.setX(geo.left())
+            else:
+                new_pos.setX(geo.right() - EdgeTab.WIDTH + 1)
+            new_pos.setY(max(geo.top(), min(new_pos.y(), geo.bottom() - EdgeTab.HEIGHT + 1)))
+        self.move(new_pos)
+
+    def _release(self):
+        if self._dragging:
+            win_glass.set_moving(self, False)
+        was_active = self._dragging or bool(self._resize_edges)
+        self._dragging = False
+        self._resize_edges = Qt.Edge(0)
+        if was_active:
+            self.save_window_size()
+
+    def save_window_size(self):
+        if self._compact or self._changing_geometry or self._closing:
+            return
+        w, h = max(MIN_WINDOW_WIDTH, self.width()), max(MIN_WINDOW_HEIGHT, self.height())
+        if (self.config.get("window_width"), self.config.get("window_height")) == (w, h):
+            return
+        self.config["window_width"], self.config["window_height"] = w, h
+        save_config(self.config)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "favorites_section") and not self._compact:
+            self.favorites_section.set_max_height(self.height() * 0.45)
+        if not self._compact and not self._changing_geometry and hasattr(self, "_size_save_timer"):
+            self._size_save_timer.start()
+
+    def mousePressEvent(self, event):
+        if self._press(event.position().toPoint(), event):
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._resize_edges or (self._dragging and event.buttons() & Qt.MouseButton.LeftButton):
+            self._drag_or_resize(event.globalPosition().toPoint())
+            event.accept()
+            return
+        self._update_resize_cursor(event.position().toPoint())
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._release()
+        super().mouseReleaseEvent(event)
+
+    def handle_incoming_signal(self, data: dict):
+        """Gateway / history message -> message card (+ pop-up for live ones)."""
+        if self._closing:
+            return
+        if '_generation' in data and data['_generation'] != self._generation:
+            return
+        channel_id = str(data.get('channel_id', '')).strip()
+        member_hit = match_watch(data, self.config.get("member_watches")) >= 0
+        group_hit = channel_id in set(self.get_channel_group_ids())
+        alert_hit = channel_id in set(self.get_alert_channel_ids())
+        if not member_hit and not group_hit and not alert_hit:
+            return
+        self.images.prefetch(url for url, _label in image_items(data))
+
+        is_history = bool(data.get('_history_load'))
+        if not is_history:
+            if self._loading_history:
+                self._pending_messages.append(data)
+                return
+            self.history.save(channel_id, [data], advance=self._history_ok)
+        if alert_hit:
+            self.add_favorite_message(data)
+            if not is_history:
+                self.mark_unread(data)
+            if not member_hit and not group_hit:
+                return
+
+        # Messages stay until the user clears them (🧹).
+        try:
+            cleared = int(self.config.get("cleared_before_id") or 0)
+            if cleared and int(data.get('id') or 0) <= cleared:
+                return
+        except (TypeError, ValueError):
+            pass
+        msg_id = data.get('id')
+        if msg_id and msg_id in self.seen_message_ids:
+            return
+        # Member watches show every message; keywords only narrow channel groups.
+        if not member_hit and not message_matches_keywords(data, self._keywords()):
+            return
+        if msg_id:
+            self.seen_message_ids.add(msg_id)
+
+        card_data = dict(data, _source="MEMBER" if member_hit else "CUSTOM",
+                         _accent=color_for_message(data, self.config.get("member_watches")) or "#38BDF8")
+        if self.names.learn_from_message(data):
+            self.names.save()
+            self.reload_filter_options()
+        self._request_names([data.get("guild_id")], [channel_id])
+        card = DiscordMessageCard(card_data, parent=self.signals_container, theme=self.theme)
+        self.signals_layout.insertWidget(0, card)
+        card.show()
+        self.apply_source_filter()
+        if not is_history:
+            self.mark_unread(data)
+            self.show_toast_popup(custom_message_toast(card_data, self.names), self._et_time(data))
+
+    def _keywords(self):
+        text = self.config.get("filter_keyword", "").strip()
+        return [k.strip().upper() for k in re.split(r"[,| ]+", text) if k.strip()] if text else []
+
+    @staticmethod
+    def _et_time(message):
+        try:
+            return datetime.fromisoformat(str(message.get("timestamp")).replace("Z", "+00:00")).astimezone(NY_TZ).strftime("%m-%d %H:%M:%S")
+        except Exception:
+            return datetime.now(NY_TZ).strftime("%m-%d %H:%M:%S")
+
+    def show_toast_popup(self, parsed: dict, time_str: str, force: bool = False):
+        if self._closing:
+            return
+        if not force and not toasts_allowed(self.config):
+            return  # quiet hours: message is in the list, no separate pop-up
+        try:
+            if getattr(self, '_active_toast', None):
+                try:
+                    self._active_toast.close()
+                except Exception:
+                    pass
+            self._active_toast = MessageToast(self, parsed, time_str)
+            self._active_toast.restart_countdown(toast_duration_ms(self.config))   # new message = fresh countdown
+            self._active_toast.show()
+        except Exception as e:
+            print(f"[DiscordChannelMonitor] Failed to show toast: {e}", file=sys.stderr)
+
+    def _stop_monitoring(self):
+        self._history_cancel.set()
+        self._generation += 1
+        if self.dc_client:
+            self.dc_client.stop()
+            self.dc_client = None
+        # Preserve any received messages, without moving the successful watermark.
+        for message in self._pending_messages:
+            ch = str(message.get('channel_id', ''))
+            if ch:
+                self.history.save(ch, [message])
+        self._pending_messages = []
+        self._loading_history = False
+        self._history_ok = False
+
+    def _rebuild_history(self):
+        self.seen_message_ids.clear()
+        self.signals_container.setUpdatesEnabled(False)
+        try:
+            for i in reversed(range(self.signals_layout.count())):
+                item = self.signals_layout.itemAt(i)
+                if item and item.widget():
+                    widget = self.signals_layout.takeAt(i).widget()
+                    widget.hide()
+                    widget.deleteLater()
+
+            messages = []
+            self.favorites.reset_messages()
+            group_ids = set(self.get_channel_group_ids()) | set(self.get_alert_channel_ids())
+            watches = self.config.get("member_watches")
+            has_watches = bool(active_watches(watches))
+            for channel_id in self.history.channels():
+                if channel_id in group_ids:
+                    messages.extend(self.history.recent(channel_id, self.KEEP_MESSAGES))
+                elif has_watches:
+                    messages.extend(m for m in self.history.recent(channel_id, self.KEEP_MESSAGES * 4)
+                                    if match_watch(m, watches) >= 0)
+            messages.sort(key=lambda message: int(message.get("id", 0)))
+
+            for message in messages:
+                self.handle_incoming_signal(dict(message, _history_load=True))
+            self.apply_source_filter()
+        finally:
+            self.signals_container.setUpdatesEnabled(True)
+        self.render_favorites()
+        self.persist_favorites()
+
+    def start_monitoring(self, reset_safety=False):
+        if reset_safety:
+            self._monitoring_halted = False
+            self._history_guard = {"reason": ""}
+        if self._monitoring_halted:
+            return
+        self._stop_monitoring()
+        self._rebuild_history()
+        # Always connected: quiet hours only mute pop-ups (see show_toast_popup).
+        self.market_lbl.setText(schedule_text(self.config))
+        token = self.config.get('token', '')
+        target_channels = self.get_monitored_channel_ids()
+        watches = active_watches(self.config.get("member_watches"))
+        if not token or not (target_channels or watches):
+            self.update_status('Token 或监控配置无效')
+            return
+
+        generation = self._generation
+        self._history_cancel = threading.Event()
+        # Connect first and buffer events until the chronological history is ready.
+        self._loading_history = True
+        self.dc_client = DiscordGatewayClient(
+            token=token, target_channel_ids=target_channels,
+            message_filter=(lambda msg, w=watches: match_watch(msg, w) >= 0) if watches else None,
+            should_connect=lambda: True,
+            on_message_callback=lambda msg: self.bridge.new_signal.emit(dict(msg, _generation=generation)),
+            on_status_callback=lambda st: self.bridge.connection_status.emit(generation, st),
+            on_event_callback=self._gateway_event)
+        self.dc_client.start()
+        self._request_visible_names()
+
+    def _connection_status(self, generation, text):
+        if self._closing or generation != self._generation:
+            return
+        if '已停止自动监听' in text:
+            self._monitoring_halted = True
+            self._stop_monitoring()
+            self._rebuild_history()
+            self.update_status(text)
+            return
+        self.update_status(text)
+        if '🟢' in text:
+            # Names for everything on screen (incl. cards loaded from history before connecting).
+            self._request_visible_names()
+            if self._history_guard['reason']:
+                self._history_ready(generation, self._sync_id, False, self._history_guard['reason'])
+                return
+            # READY and RESUMED both perform one catch-up, never periodic polling.
+            self._loading_history = True
+            self._history_ok = False
+            self._history_cancel.set()
+            self._history_cancel = threading.Event()
+            self._sync_id += 1
+            self._history_executor.submit(
+                self._fetch_history, self.config['token'],
+                generation, self._sync_id, self._history_cancel, self._history_guard)
+        elif '断开' in text or '重连' in text or '恢复连接' in text or '等待网络恢复' in text:
+            self._history_ok = False
+            self._loading_history = True
+            self._sync_id += 1
+            self._history_cancel.set()
+
+    def _fetch_history(self, token, generation, sync_id, cancelled, history_guard=None):
+        guard = self._history_guard if history_guard is None else history_guard
+
+        def allowed():
+            return not cancelled.is_set() and not guard["reason"]
+
+        success, error = False, guard["reason"]
+        try:
+            channel_ids = self.get_monitored_channel_ids()
+
+            all_ok = False
+            for channel_id in channel_ids:
+                if not allowed():
+                    break
+                ok = self.history.sync(
+                    channel_id,
+                    discord_page_fetcher(token, channel_id, allowed),
+                    cancelled=lambda: not allowed(),
+                    filter_fn=None,
+                )
+                if not ok:
+                    break
+            else:
+                all_ok = True
+            success = all_ok
+        except HistorySyncStopped as exc:
+            error = str(exc) + "；自动补齐已暂停，检查后在设置中保存以重试"
+            guard["reason"] = error
+        except Exception as exc:
+            error = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
+        if not cancelled.is_set():
+            self.bridge.history_ready.emit(generation, sync_id, success, error)
+
+    def _history_ready(self, generation, sync_id, success, error):
+        if self._closing or generation != self._generation or sync_id != self._sync_id:
+            return
+        pending, self._pending_messages = self._pending_messages, []
+        previously_seen = set(self.seen_message_ids)
+
+        by_channel = {}
+        for message in pending:
+            channel_id = str(message.get("channel_id", ""))
+            if channel_id:
+                by_channel.setdefault(channel_id, []).append(message)
+        for channel_id, messages in by_channel.items():
+            self.history.save(channel_id, messages, advance=success)
+
+        self._history_ok = success
+        self._loading_history = False
+        self._rebuild_history()
+
+        # Buffered live messages that made it onto the list also get their pop-up.
+        watches = self.config.get("member_watches")
+        for message in pending:
+            message_id = message.get("id")
+            if message_id in previously_seen or str(message_id) not in self.seen_message_ids:
+                continue
+            previously_seen.add(message_id)
+            self.mark_unread(message)
+            toast = custom_message_toast(dict(message, _accent=color_for_message(message, watches) or "#38BDF8"), self.names)
+            self.show_toast_popup(toast, self._et_time(message))
+
+        if error:
+            self.status_text.setText("补齐已暂停" if self._history_guard["reason"] else "历史待补齐")
+            self.status_text.setToolTip(error)
+            self.connection_notice.setText(error)
+            self.connection_notice.show()
+            self.recover_btn.show()
+
+    # ---- names / avatars / clearing
+    def _gateway_event(self, event_type, data):
+        """Gateway thread: cache guild/channel names from READY / GUILD_CREATE etc.;
+        READY also carries the logged-in account (avatar for the edge tab)."""
+        if event_type == "READY":
+            user = extract_self_user(data)
+            if user:
+                self.bridge.self_user_ready.emit(user)
+        if self.names.update_from_event(event_type, data):
+            self.bridge.names_updated.emit()
+
+    def _request_names(self, guild_ids, channel_ids):
+        """One rate-limited REST lookup per unknown ID (only while connected)."""
+        token = self.config.get("token", "")
+        if not token or self.dc_client is None or self._closing:
+            return
+        todo = self.names.missing(guild_ids, channel_ids)
+        if not todo:
+            return
+        fetch = discord_json_fetcher(token)
+
+        def work():
+            changed = False
+            for kind, key in todo:
+                if self._closing:
+                    break
+                changed |= self.names.resolve(kind, key, fetch)
+            if changed:
+                self.bridge.names_updated.emit()
+        try:
+            self._names_executor.submit(work)
+        except RuntimeError:
+            pass
+
+    def _request_visible_names(self):
+        guild_ids, channel_ids = [], []
+        for watch in active_watches(self.config.get("member_watches")):
+            guild_ids.append(watch["guild_id"])
+            channel_ids.extend(c.strip() for c in watch["channel_id"].split(","))
+        channel_ids.extend(self.get_monitored_channel_ids())
+        for card in self.signals_container.findChildren(DiscordMessageCard):
+            guild_ids.append(card.guild_id)
+            channel_ids.append(card.channel_id)
+        self._request_names(list(dict.fromkeys(guild_ids)), list(dict.fromkeys(channel_ids)))
+
+    def _names_updated(self):
+        if self._closing:
+            return
+        self.reload_filter_options()
+        for card in self.signals_container.findChildren(DiscordMessageCard):
+            card.refresh_ui()
+        self.apply_source_filter()
+        self.render_favorites()
+
+    def _avatar_pixmap(self, url):
+        if url in self._avatar_pixmaps:
+            return self._avatar_pixmaps[url]
+        data = self.avatars.get(url)
+        if isinstance(data, (bytes, bytearray)):
+            pixmap = round_avatar_pixmap(data, DiscordMessageCard.AVATAR_SIZE)
+            if not pixmap.isNull():
+                self._avatar_pixmaps[url] = pixmap
+                return pixmap
+        return None
+
+    def _guild_icon_pixmap(self, guild_id):
+        """Rounded 16px server icon: downloaded CDN icon, else a coloured tile with the initial."""
+        size = DiscordMessageCard.GUILD_ICON_SIZE
+        url = self.names.guild_icon_url(guild_id)
+        if url:
+            if url in self._guild_icons:
+                return self._guild_icons[url]
+            data = self.avatars.get(url)
+            if isinstance(data, (bytes, bytearray)):
+                pixmap = rounded_icon_pixmap(data, size)
+                if not pixmap.isNull():
+                    self._guild_icons[url] = pixmap
+                    return pixmap
+        name = self.names.guild_name(guild_id)
+        key = ("placeholder", guild_id, name)
+        if key not in self._guild_icons:
+            self._guild_icons[key] = guild_placeholder_pixmap(guild_id, name, size)
+        return self._guild_icons[key]
+
+    # ---------------------------------------------------------------- unread + account
+    def mark_unread(self, message: dict):
+        """+1 per new live message (member, channel group or favourite), counted once."""
+        msg_id = str((message or {}).get("id") or "")
+        if msg_id:
+            if msg_id in self._counted_ids:
+                return
+            self._counted_ids.add(msg_id)
+            if len(self._counted_ids) > 5000:
+                self._counted_ids = set(list(self._counted_ids)[-2000:])
+        self.unread_count += 1
+        self.update_edge_label()
+
+    def mark_all_read(self):
+        """一键已读: clear the unread badge only — no message is removed anywhere."""
+        self.unread_count = 0
+        self.update_edge_label()
+
+    def _self_user_ready(self, user: dict):
+        if self._closing:
+            return
+        self.self_user = dict(user)
+        self._self_avatar_url = avatar_url(user, 64)
+        self._self_avatar = None
+        data = self.avatars.get(self._self_avatar_url)   # cached -> now, else downloads in background
+        if isinstance(data, (bytes, bytearray)):
+            pixmap = round_avatar_pixmap(bytes(data), 48)
+            self._self_avatar = pixmap if not pixmap.isNull() else None
+        name = user.get("global_name") or user.get("username") or ""
+        self.edge_label.setToolTip(f"{name} · {self.status_text.toolTip()}" if name else self.status_text.toolTip())
+        self.update_edge_label()
+        self.update_header_identity()
+
+    def _image_downloaded(self, url, ok):
+        """Worker thread -> UI thread. Ignored once the window is shutting down."""
+        if not self._closing:
+            self.bridge.image_ready.emit(url, ok)
+
+    def _image_ready(self, url, ok):
+        if not self._closing:
+            ImageThumb.notify(url, ok)
+
+    def _avatar_ready(self, url, data):
+        if self._closing:
+            return
+        if url and url == self._self_avatar_url:
+            pixmap = round_avatar_pixmap(data, 48)
+            if not pixmap.isNull():
+                self._self_avatar = pixmap
+                self.update_edge_label()
+                self.update_header_identity()
+        if "/icons/" in url:
+            pixmap = rounded_icon_pixmap(data, DiscordMessageCard.GUILD_ICON_SIZE)
+            if pixmap.isNull():
+                return
+            self._guild_icons[url] = pixmap
+            for card in self.signals_container.findChildren(DiscordMessageCard):
+                if card.guild_id and self.names.guild_icon_url(card.guild_id) == url:
+                    card.set_guild_icon(pixmap)
+            return
+        pixmap = round_avatar_pixmap(data, DiscordMessageCard.AVATAR_SIZE)
+        if pixmap.isNull():
+            return
+        self._avatar_pixmaps[url] = pixmap
+        for card in self.signals_container.findChildren(DiscordMessageCard):
+            if card.avatar_url == url:
+                card.set_avatar(pixmap)
+
+    def clear_messages(self):
+        """Hide everything currently shown; older stored messages stay on disk but are not reloaded."""
+        newest = 0
+        for card in self.signals_container.findChildren(DiscordMessageCard):
+            try:
+                newest = max(newest, int(card.message.get("id") or 0))
+            except (TypeError, ValueError):
+                pass
+        if newest:
+            self.config["cleared_before_id"] = str(newest)
+            save_config(self.config)
+        self._rebuild_history()
+
+    def minimize_to_taskbar(self):
+        if self._compact:
+            self.expand_panel()
+        self.showMinimized()
+
+    def _shutdown(self):
+        """Disconnect Discord, cancel history work and stop timers (idempotent)."""
+        self._closing = True
+        for name in ("_hover_timer", "_expand_timer", "_collapse_timer", "market_check_timer"):
+            timer = getattr(self, name, None)
+            if timer:
+                timer.stop()
+        if getattr(self, "_active_toast", None):
+            try:
+                self._active_toast.close()
+            except Exception:
+                pass
+            self._active_toast = None
+        client = self.dc_client
+        self._stop_monitoring()
+        if client is not None and getattr(client, "_thread", None) is not None:
+            try:
+                client._thread.join(timeout=3)
+            except Exception:
+                pass
+        self.images.on_ready = None   # a late download must not emit into a destroyed bridge
+        if ImageThumb.cache is self.images:
+            ImageThumb.cache = None
+        for executor in (self._history_executor, self._names_executor, self.avatars, self.images):
+            try:
+                if executor is self.avatars or executor is self.images:
+                    executor.shutdown()
+                else:
+                    executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+
+    def quit_app(self):
+        self._shutdown()
+        self.close()
+        app = QApplication.instance()
+        if app:
+            app.quit()
+
+    def closeEvent(self, event):
+        self._shutdown()
+        event.accept()
+        app = QApplication.instance()
+        if app:
+            app.quit()
+
+
+IPC_SERVER_NAME = "dennis_tape_monitor_ipc"
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("DiscordChannelMonitor")
+    app.setApplicationDisplayName("Discord Channel Monitor")
+    if sys.platform == "win32":
+        # Own taskbar identity, so Windows shows our icon instead of python's.
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DiscordChannelMonitor.App")
+        except Exception:
+            pass
+    app.setWindowIcon(app_icon())
+    app.setFont(ui_font())
+    # Exit only through the window's × (quit_app); closing dialogs/toasts must never quit.
+    app.setQuitOnLastWindowClosed(False)
+
+    # 1. 单实例检查：尝试连接正在运行的实例
+    socket = QLocalSocket()
+    socket.connectToServer(IPC_SERVER_NAME)
+    if socket.waitForConnected(400):
+        socket.write(b"EXPAND\n")
+        socket.waitForBytesWritten(800)
+        socket.disconnectFromServer()
+        # 已有实例在运行，并已通知其展开，当前二次启动进程直接退出
+        sys.exit(0)
+
+    # 2. 主实例创建本地 IPC 服务
+    server = QLocalServer()
+    server.removeServer(IPC_SERVER_NAME)
+    server.listen(IPC_SERVER_NAME)
+    app.aboutToQuit.connect(lambda: server.removeServer(IPC_SERVER_NAME))
+
+    window = DiscordChannelMonitorWindow()
+    window.show()
+    # Keep the desktop / project shortcuts on the chosen icon (existing shortcuts only).
+    update_shortcut_icons_async(current_icon_ico())
+
+    def handle_ipc_connection():
+        client = server.nextPendingConnection()
+        if client:
+            if client.waitForReadyRead(400):
+                _ = bytes(client.readAll())
+            client.disconnectFromServer()
+            if window._closing or not window.isVisible():
+                window._closing = False
+                window.show()
+                window.start_monitoring()
+            window.expand_panel()
+            window.bring_to_front()
+
+    server.newConnection.connect(handle_ipc_connection)
+
+    # 3. 全局事件过滤器捕获 ApplicationActivate
+    class ActivationFilter(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() in (QEvent.Type.ApplicationActivate, QEvent.Type.FileOpen):
+                if window._closing or not window.isVisible():
+                    window._closing = False
+                    window.show()
+                    window.start_monitoring()
+                window.expand_panel()
+                window.bring_to_front()
+            return super().eventFilter(obj, event)
+
+    activation_filter = ActivationFilter()
+    app.installEventFilter(activation_filter)
+
+    sys.exit(app.exec())
+
+if __name__ == "__main__":
+    main()

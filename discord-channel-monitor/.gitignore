@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+venv/
+env/
+ENV/
+.venv/
+
+# Local config & secrets (real Discord token lives in ~/.dennis_tape_monitor_config.json)
+*config.json
+!config.example.json
+.env
+.env.*
+token.json
+*.token
+
+# History databases
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+
+# Avatar / image caches
+avatars/
+images/
+.local/
+
+# Windows shortcuts (contain absolute local paths)
+*.lnk
+
+# Logs & temp files
+*.log
+*.jsonl
+/tmp/
+
+# Build artifacts
+build/
+dist/
