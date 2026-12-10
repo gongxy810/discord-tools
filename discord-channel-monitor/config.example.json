@@ -1,0 +1,19 @@
+{
+  "token": "你的 Discord User Token",
+  "member_watches": [
+    {"guild_id": "服务器 ID", "members": "成员 User ID 或用户名, 逗号分隔", "channel_id": ""}
+  ],
+  "watch_slots": 8,
+  "channel_ids": "",
+  "filter_keyword": "",
+  "active_hours_enabled": true,
+  "active_start": "08:00",
+  "active_end": "17:00",
+  "quiet_hide_toast": true,
+  "theme": "dark",
+  "auto_hide": false,
+  "dock_edge": "left",
+  "opacity": 0.92,
+  "width": 380,
+  "height": 620
+}
