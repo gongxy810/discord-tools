@@ -7,7 +7,11 @@
 - Silent under QT_QPA_PLATFORM=offscreen (tests / smoke test) or DM_SILENT=1.
 
 Config keys: sound_enabled (True), sound_quiet_mute (True), sound_volume (0-100, 70),
-sound_file ("" = the bundled default).
+sound_choice (global tone, "wechat_default"). Each favourite channel / member watch may carry
+its own "sound" ("default" or missing = follow the global tone).
+
+Tone ids: the 8 built-ins "wechat_<style>" (assets/sounds/wechat_<style>.wav) or
+"custom:<id>" from the local library (sound_importer.SoundLibrary).
 """
 from __future__ import annotations
 
@@ -15,11 +19,44 @@ import os
 import time
 
 from active_hours import is_active
+from favorites import normalize_favorites
+from member_watch import active_watches, match_watch
+from sound_importer import CUSTOM_PREFIX, SoundLibrary
 
-DEFAULT_SOUND = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "sounds", "notify_wechat.wav")
+SOUNDS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "sounds")
+BUILTIN_STYLES = ("default", "blocks", "cute", "ethereal", "playful", "crisp", "lively", "elegant")
+BUILTIN_SOUNDS = tuple(f"wechat_{s}" for s in BUILTIN_STYLES)
+DEFAULT_CHOICE = "wechat_default"
+FOLLOW_GLOBAL = "default"          # per-row value: use the global tone
+DEFAULT_SOUND = os.path.join(SOUNDS_DIR, DEFAULT_CHOICE + ".wav")
 COOLDOWN_SECONDS = 1.5
 DEFAULT_VOLUME = 70
-DEFAULTS = {"sound_enabled": True, "sound_quiet_mute": True, "sound_volume": DEFAULT_VOLUME, "sound_file": ""}
+DEFAULTS = {"sound_enabled": True, "sound_quiet_mute": True, "sound_volume": DEFAULT_VOLUME,
+            "sound_choice": DEFAULT_CHOICE}
+
+
+def builtin_path(choice) -> str:
+    return os.path.join(SOUNDS_DIR, f"{choice}.wav")
+
+
+def is_follow_global(choice) -> bool:
+    return str(choice or "").strip() in ("", FOLLOW_GLOBAL)
+
+
+def message_sound_choice(cfg: dict, message: dict) -> str:
+    """Tone for a live message: the favourite channel's own tone first, then the matching
+    member watch's own tone, else the global tone (sound_choice)."""
+    cfg = cfg or {}
+    channel_id = str((message or {}).get("channel_id") or "")
+    for fav in normalize_favorites(cfg.get("favorite_channels")):
+        if fav["channel_id"] == channel_id and not is_follow_global(fav.get("sound")):
+            return fav["sound"]
+    index = match_watch(message or {}, cfg.get("member_watches"))
+    if index >= 0:
+        watch = active_watches(cfg.get("member_watches"))[index]
+        if not is_follow_global(watch.get("sound")):
+            return watch["sound"]
+    return sound_settings(cfg)["sound_choice"]
 
 
 def sound_settings(cfg: dict) -> dict:
@@ -31,15 +68,22 @@ def sound_settings(cfg: dict) -> dict:
         out["sound_volume"] = DEFAULT_VOLUME
     out["sound_enabled"] = bool(out["sound_enabled"])
     out["sound_quiet_mute"] = bool(out["sound_quiet_mute"])
-    out["sound_file"] = str(out["sound_file"] or "")
+    choice = str(out["sound_choice"] or "").strip()
+    out["sound_choice"] = DEFAULT_CHOICE if is_follow_global(choice) else choice
     return out
 
 
-def sound_path(cfg: dict) -> str:
-    """Custom .wav when set and present, otherwise the bundled default."""
-    custom = sound_settings(cfg)["sound_file"]
-    if custom and custom.lower().endswith(".wav") and os.path.isfile(custom):
-        return custom
+def sound_path(cfg: dict, choice=None, library=None) -> str:
+    """File for a tone id (None / "default" = the global tone). Unknown built-ins and deleted
+    custom sounds fall back to the default built-in tone."""
+    if is_follow_global(choice):
+        choice = sound_settings(cfg)["sound_choice"]
+    if choice in BUILTIN_SOUNDS:
+        return builtin_path(choice)
+    if str(choice).startswith(CUSTOM_PREFIX):
+        path = (library or SoundLibrary()).path_for(choice)
+        if path and os.path.isfile(path):
+            return path
     return DEFAULT_SOUND
 
 
@@ -88,7 +132,8 @@ def default_backend():
 
 
 class SoundNotifier:
-    def __init__(self, backend=None, clock=time.monotonic, silent=None, cooldown=COOLDOWN_SECONDS):
+    def __init__(self, backend=None, clock=time.monotonic, silent=None, cooldown=COOLDOWN_SECONDS, library=None):
+        self.library = library or SoundLibrary()
         self.silent = running_silent() if silent is None else silent
         self._backend = backend
         self._backend_ready = backend is not None
@@ -115,16 +160,19 @@ class SoundNotifier:
     def in_cooldown(self) -> bool:
         return self._last is not None and self.clock() - self._last < self.cooldown
 
-    def notify(self, cfg: dict, now=None) -> bool:
-        """A live message arrived. True if the tone was triggered."""
+    def notify(self, cfg: dict, now=None, message=None, choice=None) -> bool:
+        """A live message arrived. True if the tone was triggered. The tone comes from
+        `choice`, else from the message's favourite / member-watch row, else the global one."""
         if not self.should_play(cfg, now) or self.in_cooldown():
             return False
         self._last = self.clock()
-        return self._play(sound_path(cfg), sound_settings(cfg)["sound_volume"])
+        if choice is None and message is not None:
+            choice = message_sound_choice(cfg, message)
+        return self._play(sound_path(cfg, choice, self.library), sound_settings(cfg)["sound_volume"])
 
-    def preview(self, cfg: dict) -> bool:
+    def preview(self, cfg: dict, choice=None) -> bool:
         """试听: plays once now, ignoring the switches, quiet hours and the cooldown."""
-        return self._play(sound_path(cfg), sound_settings(cfg)["sound_volume"])
+        return self._play(sound_path(cfg, choice, self.library), sound_settings(cfg)["sound_volume"])
 
     def _play(self, path: str, volume_percent: int) -> bool:
         if self.silent or not os.path.isfile(path):

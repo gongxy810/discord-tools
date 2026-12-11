@@ -16,7 +16,8 @@ from PyQt6.QtWidgets import (
     QScrollArea, QFrame, QPushButton, QLineEdit, QDialog,
     QFormLayout, QGraphicsDropShadowEffect, QSlider, QCheckBox,
     QSizeGrip, QSizePolicy, QComboBox, QSpinBox, QTimeEdit, QFileDialog, QGridLayout,
-    QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QMenu
+    QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QMenu, QListWidget, QListWidgetItem,
+    QDoubleSpinBox
 )
 from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices, QActionGroup
 
@@ -34,7 +35,11 @@ from glass import (ACCENTS, BRAND_A, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
-from sound_notifier import DEFAULTS as SOUND_DEFAULTS, SoundNotifier, sound_settings
+from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, EXTENSIONS as SOUND_EXTENSIONS,
+                            MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
+                            SoundImportError, SoundLibrary, parse_start)
+from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
+                            FOLLOW_GLOBAL as SOUND_FOLLOW_GLOBAL, SoundNotifier, sound_settings)
 from i18n import (LANGUAGES, SHORT_NAMES, language, language_bus, normalize_language, set_language, tr,
                   translate_status)
 from shortcut_icons import update_shortcut_icons_async
@@ -544,6 +549,203 @@ class EdgeResizeMixin:
         return geo
 
 
+def sound_choice_items(library) -> list:
+    """[(tone id, display name)]: the 8 built-ins, then the imported local sounds."""
+    items = [(sid, tr(f"sound.{sid}")) for sid in BUILTIN_SOUNDS]
+    return items + [(cid, tr("sound.custom", name=name)) for cid, name in library.choices()]
+
+
+def fill_sound_combo(combo, library, current, follow=False):
+    """(Re)fill a tone drop-down keeping `current`; an unknown / deleted tone falls back to
+    "follow global" (per-row combos) or the default built-in (the global combo)."""
+    combo.blockSignals(True)
+    combo.clear()
+    if follow:
+        combo.addItem(tr("sound.follow"), SOUND_FOLLOW_GLOBAL)
+    for sid, name in sound_choice_items(library):
+        combo.addItem(name, sid)
+    index = combo.findData(current)
+    if index < 0:
+        index = combo.findData(SOUND_FOLLOW_GLOBAL if follow else SOUND_DEFAULT_CHOICE)
+    combo.setCurrentIndex(max(0, index))
+    combo.blockSignals(False)
+
+
+class SoundLibraryDialog(QDialog):
+    """管理/导入本地声音: list (preview / delete) + import (name, file, start, length)."""
+
+    def __init__(self, parent, library, notifier, sound_config, theme="dark"):
+        super().__init__(parent)
+        self.library, self.notifier, self.sound_config, self.theme = library, notifier, sound_config, theme
+        self.source_path = ""
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(8)
+        self.list_label = QLabel()
+        self.list_label.setStyleSheet("font-weight: 600;")
+        layout.addWidget(self.list_label)
+        self.sound_list = QListWidget()
+        self.sound_list.setFixedHeight(120)
+        layout.addWidget(self.sound_list)
+        list_btns = QHBoxLayout()
+        self.preview_btn = QPushButton()
+        self.preview_btn.clicked.connect(self.preview_selected)
+        self.delete_btn = QPushButton()
+        self.delete_btn.clicked.connect(self.delete_selected)
+        list_btns.addStretch()
+        list_btns.addWidget(self.preview_btn)
+        list_btns.addWidget(self.delete_btn)
+        layout.addLayout(list_btns)
+
+        self.new_label = QLabel()
+        self.new_label.setStyleSheet("font-weight: 600;")
+        layout.addWidget(self.new_label)
+        form = QFormLayout()
+        form.setSpacing(6)
+        self.name_input = QLineEdit()
+        self.file_label = QLabel()
+        self.file_label.setMinimumWidth(140)
+        self.choose_btn = QPushButton()
+        self.choose_btn.clicked.connect(self.choose_file)
+        file_row = QHBoxLayout()
+        file_row.addWidget(self.file_label, 1)
+        file_row.addWidget(self.choose_btn)
+        self.start_input = QLineEdit("00:00")
+        self.start_input.setFixedWidth(80)
+        self.duration_spin = QDoubleSpinBox()
+        self.duration_spin.setRange(IMPORT_MIN_DURATION, IMPORT_MAX_DURATION)
+        self.duration_spin.setSingleStep(0.5)
+        self.duration_spin.setDecimals(1)
+        self.duration_spin.setValue(IMPORT_DEFAULT_DURATION)
+        self.duration_spin.setFixedWidth(90)
+        cut_row = QHBoxLayout()
+        cut_row.addWidget(self.start_input)
+        self.duration_label = QLabel()
+        cut_row.addWidget(self.duration_label)
+        cut_row.addWidget(self.duration_spin)
+        cut_row.addStretch()
+        self.form_labels = [QLabel(), QLabel(), QLabel()]
+        form.addRow(self.form_labels[0], self.name_input)
+        form.addRow(self.form_labels[1], file_row)
+        form.addRow(self.form_labels[2], cut_row)
+        layout.addLayout(form)
+        self.hint_label = QLabel()
+        self.hint_label.setWordWrap(True)
+        layout.addWidget(self.hint_label)
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+        bottom = QHBoxLayout()
+        self.import_btn = QPushButton()
+        self.import_btn.clicked.connect(self.do_import)
+        self.close_btn = QPushButton()
+        self.close_btn.clicked.connect(self.accept)
+        bottom.addStretch()
+        bottom.addWidget(self.close_btn)
+        bottom.addWidget(self.import_btn)
+        layout.addLayout(bottom)
+        self.setStyleSheet(dialog_qss(theme))
+        for btn in (self.preview_btn, self.delete_btn, self.choose_btn, self.close_btn):
+            btn.setStyleSheet(capsule_button_qss(theme))
+        self.import_btn.setStyleSheet(capsule_button_qss(theme, primary=True))
+        self.retranslate()
+        self.reload()
+        language_bus().changed.connect(self.retranslate)
+
+    def retranslate(self, *_):
+        self.setWindowTitle(tr("import.title"))
+        self.list_label.setText(tr("import.list"))
+        self.new_label.setText(tr("import.new"))
+        self.preview_btn.setText(tr("import.preview"))
+        self.delete_btn.setText(tr("import.delete"))
+        self.choose_btn.setText(tr("import.choose"))
+        self.import_btn.setText(tr("import.do"))
+        self.close_btn.setText(tr("import.close"))
+        self.name_input.setPlaceholderText(tr("import.name_ph"))
+        for label, key in zip(self.form_labels, ("import.name", "import.file", "import.start")):
+            label.setText(tr(key))
+        self.duration_label.setText(tr("import.duration"))
+        self.duration_spin.setSuffix(tr("import.seconds"))
+        self.hint_label.setText(tr("import.hint"))
+        self.hint_label.setStyleSheet(f"color: {pal(self.theme)['muted']}; font-size: 11px;")
+        self._update_file_label()
+        if self.sound_list.count() == 1 and self.sound_list.item(0).data(Qt.ItemDataRole.UserRole) is None:
+            self.sound_list.item(0).setText(tr("import.empty"))
+
+    def reload(self):
+        self.sound_list.clear()
+        for choice, name in self.library.choices():
+            item = QListWidgetItem(name)
+            item.setData(Qt.ItemDataRole.UserRole, choice)
+            self.sound_list.addItem(item)
+        if not self.sound_list.count():
+            item = QListWidgetItem(tr("import.empty"))
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.sound_list.addItem(item)
+        else:
+            self.sound_list.setCurrentRow(self.sound_list.count() - 1)
+
+    def selected_choice(self):
+        item = self.sound_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def preview_selected(self):
+        choice = self.selected_choice()
+        return bool(choice) and self.notifier.preview(self.sound_config(), choice)
+
+    def delete_selected(self):
+        choice = self.selected_choice()
+        if not choice:
+            return False
+        name = self.library.name_for(choice) or ""
+        if self.library.delete(choice):
+            self._status(tr("import.deleted", name=name))
+            self.reload()
+            return True
+        return False
+
+    def _update_file_label(self):
+        self.file_label.setText(os.path.basename(self.source_path) if self.source_path else tr("import.no_file"))
+        self.file_label.setToolTip(self.source_path)
+
+    def choose_file(self):
+        start = os.path.dirname(self.source_path) if self.source_path else os.path.expanduser("~/Music")
+        path, _ = QFileDialog.getOpenFileName(self, tr("settings.sound_dialog"), start, tr("settings.sound_filter"))
+        if path:
+            self.set_source(path)
+
+    def set_source(self, path):
+        self.source_path = path
+        if not self.name_input.text().strip():
+            self.name_input.setText(os.path.splitext(os.path.basename(path))[0][:30])
+        self._update_file_label()
+
+    def _status(self, text, error=False):
+        self.status_label.setText(text)
+        self.status_label.setStyleSheet(f"color: {'#F87171' if error else accent_colors()[0]}; font-size: 11px;")
+
+    def do_import(self):
+        """Import the chosen file; returns the new entry, or None after showing the error."""
+        try:
+            if not self.source_path:
+                raise SoundImportError("import.err_missing")
+            entry = self.library.import_sound(self.source_path, self.name_input.text(),
+                                              parse_start(self.start_input.text()), self.duration_spin.value())
+        except SoundImportError as exc:
+            self._status(tr(exc.key, **exc.fields), error=True)
+            return None
+        except OSError:
+            self._status(tr("import.err_convert"), error=True)
+            return None
+        self._status(tr("import.done", name=entry["name"]))
+        self.source_path = ""
+        self.name_input.clear()
+        self._update_file_label()
+        self.reload()
+        return entry
+
+
 class SettingsDialog(EdgeResizeMixin, QDialog):
     def __init__(self, parent=None, config=None):
         super().__init__(parent)
@@ -749,21 +951,20 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         volume_row.addWidget(self.sound_volume_slider, 1)
         volume_row.addWidget(self.sound_volume_lbl)
         volume_row.addWidget(self.sound_preview_btn)
-        self.sound_file_path = sound["sound_file"]
-        self.sound_file_label = QLabel()
-        self.sound_file_label.setMinimumWidth(120)
-        self.sound_pick_btn = QPushButton(tr("settings.sound_pick"))
-        self.sound_pick_btn.clicked.connect(self._pick_sound_file)
-        self.sound_reset_btn = QPushButton(tr("settings.sound_reset"))
-        self.sound_reset_btn.clicked.connect(self._reset_sound_file)
-        sound_file_row = QHBoxLayout()
-        sound_file_row.setSpacing(6)
-        sound_file_row.addWidget(self.sound_file_label, 1)
-        sound_file_row.addWidget(self.sound_pick_btn)
-        sound_file_row.addWidget(self.sound_reset_btn)
-        self.bg_buttons += [self.sound_preview_btn, self.sound_pick_btn, self.sound_reset_btn]
-        self._update_sound_label()
         self._sound_preview = getattr(parent, "sound", None) or SoundNotifier()
+        self.sound_library = getattr(self._sound_preview, "library", None) or SoundLibrary()
+        # Global tone: 8 built-ins + imported local sounds; picking one plays it once.
+        self.sound_choice_combo = QComboBox()
+        fill_sound_combo(self.sound_choice_combo, self.sound_library, sound["sound_choice"], follow=False)
+        self.sound_choice_combo.activated.connect(lambda *_: self.preview_sound())
+        self.sound_manage_btn = QPushButton(tr("settings.sound_manage"))
+        self.sound_manage_btn.clicked.connect(self.open_sound_library)
+        sound_choice_row = QHBoxLayout()
+        sound_choice_row.setSpacing(6)
+        sound_choice_row.addWidget(self.sound_choice_combo, 1)
+        sound_choice_row.addWidget(self.sound_manage_btn)
+        self.bg_buttons += [self.sound_preview_btn, self.sound_manage_btn]
+        self.watch_sound_combos, self.fav_sound_combos = [], []   # parallel to watch_rows / fav_rows
 
         self.row_labels = {}
         for key, field in (("token", self.token_input), ("language", self.language_combo),
@@ -772,7 +973,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                            ("hours", hours_row), ("quiet", self.quiet_hide_toast_check),
                            ("toast", toast_row), ("sound", self.sound_enable_check),
                            ("sound_quiet", self.sound_quiet_check), ("sound_volume", volume_row),
-                           ("sound_file", sound_file_row),
+                           ("sound_choice", sound_choice_row),
                            ("theme", self.theme_check), ("accent", self.accent_combo),
                            ("icon", self.icon_combo), ("bg", bg_row), ("overlay", overlay_row),
                            ("auto_hide", self.auto_hide_check), ("opacity", op_layout)):
@@ -930,9 +1131,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.sound_enable_check.setText(tr("settings.sound_enable"))
         self.sound_quiet_check.setText(tr("settings.sound_quiet"))
         self.sound_preview_btn.setText(tr("settings.sound_preview"))
-        self.sound_pick_btn.setText(tr("settings.sound_pick"))
-        self.sound_reset_btn.setText(tr("settings.sound_reset"))
-        self._update_sound_label()
+        self.sound_manage_btn.setText(tr("settings.sound_manage"))
+        self.refresh_sound_combos()
         self.bg_reset_btn.setText(tr("settings.bg_reset"))
         self._update_bg_label()
         self.auto_hide_check.setText(tr("settings.auto_hide"))
@@ -948,6 +1148,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         for (_w, _g, members, channel) in self.watch_rows:
             members.setPlaceholderText(tr("settings.member_ph"))
             channel.setPlaceholderText(tr("settings.channel_opt_ph"))
+        for combo in self.watch_sound_combos + self.fav_sound_combos:
+            combo.setToolTip(tr("settings.row_sound_tip"))
         self.fav_title.setText(tr("settings.fav_title"))
         self.fav_count_label.setText(tr("settings.fav_count"))
         for (_w, channel, label) in self.fav_rows:
@@ -978,7 +1180,6 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.body_scroll.setStyleSheet(scrollbar_qss(theme))
         self.opacity_val_lbl.setStyleSheet(f"color: {accent_colors()[0]}; font-weight: 600;")
         self.bg_image_label.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
-        self.sound_file_label.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
         if win_glass.is_blurred(self):
             win_glass.apply(self, theme)
         self.update()
@@ -1001,27 +1202,32 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         return {"sound_enabled": self.sound_enable_check.isChecked(),
                 "sound_quiet_mute": self.sound_quiet_check.isChecked(),
                 "sound_volume": self.sound_volume_slider.value(),
-                "sound_file": self.sound_file_path}
+                "sound_choice": self.sound_choice_combo.currentData() or SOUND_DEFAULT_CHOICE}
 
-    def preview_sound(self):
-        """试听: plays once with the dialog's current volume / file."""
-        return self._sound_preview.preview(self.sound_config())
+    def preview_sound(self, choice=None):
+        """试听: plays once with the dialog's current volume and global (or the given) tone."""
+        return self._sound_preview.preview(self.sound_config(), choice)
 
-    def _update_sound_label(self):
-        path = self.sound_file_path
-        self.sound_file_label.setText(os.path.basename(path) if path else tr("settings.sound_default"))
-        self.sound_file_label.setToolTip(path)
+    def _make_row_sound_combo(self, current):
+        combo = QComboBox()
+        combo.setFixedWidth(118)
+        combo.setToolTip(tr("settings.row_sound_tip"))
+        fill_sound_combo(combo, self.sound_library, current, follow=True)
+        combo.activated.connect(lambda *_, c=combo: self.preview_sound(c.currentData()))
+        return combo
 
-    def _pick_sound_file(self):
-        start = os.path.dirname(self.sound_file_path) if self.sound_file_path else os.path.expanduser("~/Music")
-        path, _ = QFileDialog.getOpenFileName(self, tr("settings.sound_dialog"), start, tr("settings.sound_filter"))
-        if path and path.lower().endswith(".wav"):
-            self.sound_file_path = path
-            self._update_sound_label()
+    def refresh_sound_combos(self):
+        """Re-fill every tone drop-down (language switch, sounds imported / deleted)."""
+        fill_sound_combo(self.sound_choice_combo, self.sound_library,
+                         self.sound_choice_combo.currentData(), follow=False)
+        for combo in self.watch_sound_combos + self.fav_sound_combos:
+            fill_sound_combo(combo, self.sound_library, combo.currentData(), follow=True)
 
-    def _reset_sound_file(self):
-        self.sound_file_path = ""
-        self._update_sound_label()
+    def open_sound_library(self):
+        dlg = SoundLibraryDialog(self, self.sound_library, self._sound_preview, self.sound_config, self.theme)
+        dlg.exec()
+        self.refresh_sound_combos()
+        return dlg
 
     def _pick_bg_image(self):
         start = os.path.dirname(self.bg_image_path) if self.bg_image_path else os.path.expanduser("~/Pictures")
@@ -1052,6 +1258,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         row.addWidget(guild, 3)
         row.addWidget(members, 4)
         row.addWidget(channel, 3)
+        sound = self._make_row_sound_combo(watch.get("sound", SOUND_FOLLOW_GLOBAL))
+        row.addWidget(sound)
+        self.watch_sound_combos.append(sound)
         self.watch_rows_layout.insertWidget(self.watch_rows_layout.count() - 1, row_widget)
         return (row_widget, guild, members, channel)
 
@@ -1077,6 +1286,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         row.addWidget(num)
         row.addWidget(channel, 3)
         row.addWidget(label, 2)
+        sound = self._make_row_sound_combo(fav.get("sound", SOUND_FOLLOW_GLOBAL))
+        row.addWidget(sound)
+        self.fav_sound_combos.append(sound)
         self.fav_rows_layout.insertWidget(self.fav_rows_layout.count() - 1, row_widget)
         return (row_widget, channel, label)
 
@@ -1127,12 +1339,14 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             "bg_overlay": self.bg_overlay_slider.value(),
             "favorite_slots": self.fav_count_spin.value(),
             "favorite_channels": normalize_favorites([
-                {"channel_id": c.text(), "label": l.text()} for c, l in self.fav_inputs]),
+                {"channel_id": c.text(), "label": l.text(), "sound": snd.currentData()}
+                for (c, l), snd in zip(self.fav_inputs, self.fav_sound_combos)]),
             "auto_hide": self.auto_hide_check.isChecked(),
             "fixed_expanded": not self.auto_hide_check.isChecked(),
             "member_watches": normalize_watches([
-                {"guild_id": g.text(), "members": m.text(), "channel_id": c.text()}
-                for g, m, c in self.watch_inputs], self.watch_count_spin.value()),
+                {"guild_id": g.text(), "members": m.text(), "channel_id": c.text(), "sound": snd.currentData()}
+                for (g, m, c), snd in zip(self.watch_inputs, self.watch_sound_combos)],
+                self.watch_count_spin.value()),
             "opacity": self.opacity_slider.value() / 100.0
         }
 
@@ -3778,7 +3992,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.unread_count += 1
         self.update_edge_label()
         # Live messages only (history never reaches here); cooldown + quiet-hours mute inside.
-        self.sound.notify(self.config)
+        # The tone: the favourite channel's own, else the member watch's own, else the global one.
+        self.sound.notify(self.config, message=message)
 
     def mark_all_read(self):
         """一键已读: clear the unread badge only — no message is removed anywhere."""

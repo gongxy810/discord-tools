@@ -33,7 +33,11 @@ def normalize_favorites(raw, legacy_ids="") -> list:
         if not valid_channel_id(cid) or cid in seen:
             continue
         seen.add(cid)
-        result.append({"channel_id": cid, "label": str(item.get("label") or "").strip()[:40]})
+        fav = {"channel_id": cid, "label": str(item.get("label") or "").strip()[:40]}
+        sound = str(item.get("sound") or "").strip()
+        if sound and sound != "default":
+            fav["sound"] = sound
+        result.append(fav)
     return result
 
 
