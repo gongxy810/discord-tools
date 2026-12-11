@@ -1,12 +1,21 @@
+**English** | [简体中文](README.zh-CN.md)
+
 # discord-tools
 
-自用的 Discord 小工具合集，每个工具放在独立的子文件夹里。
+A small collection of personal Discord tools. Each tool lives in its own folder with its own README.
 
-| 工具 | 说明 |
+| Tool | What it does |
 | --- | --- |
-| [discord-channel-monitor](discord-channel-monitor/) | Windows 11 上的轻量级 Discord 实时悬浮监控窗：追踪多个服务器的成员发言与期权带单频道，液态玻璃 UI。 |
-| [discord-read-info](discord-read-info/) | 兼容 Windows 的精简 Discord 读取命令行工具：通过 REST API 拉取频道历史、搜索服务器、下载图片、删除自己的消息（[English](discord-read-info/README.md) / [中文](discord-read-info/README.zh-CN.md)）。 |
+| [discord-channel-monitor](discord-channel-monitor/) | A lightweight floating Discord monitor for Windows 11 (PyQt6, glass UI). Follows members across several servers and pins signal channels (Current entry / TRIM / STOP OUT) as ⭐ Favorites, with desktop pop-ups, per-row alert sounds and a local message history. Docs: [English](discord-channel-monitor/README.md) / [中文](discord-channel-monitor/README.zh-CN.md). |
+| [discord-read-info](discord-read-info/) | A minimal, Windows-friendly Discord read CLI using the REST API: fetch channel history, search a server, download images and delete your own messages. Docs: [English](discord-read-info/README.md) / [中文](discord-read-info/README.zh-CN.md). |
 
-各工具的安装与使用方法见对应子文件夹的 `README.md`。
+Installation and usage are described in each tool's README.
 
-> ⚠️ 不要把 Discord Token、本地配置文件或历史数据库提交到本仓库。
+## Risk & privacy
+
+> [!WARNING]
+> Both tools sign in with your own Discord **user token**. Automating a user account may break Discord's Terms of Service and can get the account limited or banned. Use them only with your own account, at your own risk.
+
+- **Your token is as sensitive as your password.** Never share it, screenshot it or paste it into an issue.
+- **Never commit to this repository:** Discord tokens, local config files that contain a token, SQLite history databases, avatar / image caches, logs, `.venv/`, or `.lnk` shortcuts with local paths. `.gitignore` excludes these; check `git status` before every commit anyway.
+- The tools run locally and talk only to Discord. They do not send your messages or token to any other service.
