@@ -65,7 +65,7 @@ class TestDoubleClickCopy(unittest.TestCase):
         return c
 
     def dclick(self, widget):
-        with mock.patch("PyQt6.QtWidgets.QToolTip.showText"):
+        with mock.patch.object(ui.CopiedBadge, "flash"):
             QTest.mouseDClick(widget, Qt.MouseButton.LeftButton)
         return QApplication.clipboard().text()
 
@@ -110,6 +110,40 @@ class TestDoubleClickCopy(unittest.TestCase):
         with mock.patch.object(ui, "open_message_link") as op:
             QTest.mouseClick(c.time_label, Qt.MouseButton.LeftButton)
         op.assert_called_once()
+
+
+class TestCopiedBadge(unittest.TestCase):
+    def test_badge_is_passive_rounded_and_fades(self):
+        for theme in ("dark", "light"):
+            b = ui.CopiedBadge.flash("Copied", theme)
+            self.addCleanup(lambda b=b: None if ui.sip.isdeleted(b) else b.deleteLater())
+            flags = b.windowFlags()
+            self.assertTrue(flags & Qt.WindowType.FramelessWindowHint)
+            self.assertTrue(flags & Qt.WindowType.WindowDoesNotAcceptFocus)
+            self.assertTrue(b.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+            self.assertTrue(b.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+            self.assertTrue(b.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
+            fill, _border, _ink = b.colors()
+            self.assertLess(fill.alpha(), 255)
+            self.assertEqual(b.fade.endValue(), 0.0)
+            self.assertLess(b.height(), 40)
+            b.grab()   # paints without error
+
+    def test_only_one_badge_at_a_time(self):
+        a = ui.CopiedBadge.flash("Copied")
+        b = ui.CopiedBadge.flash("Copied")
+        self.addCleanup(b.deleteLater)
+        self.assertFalse(a.isVisible())
+        self.assertIs(ui.CopiedBadge._current, b)
+
+    def test_copy_uses_badge_with_anchor_theme(self):
+        anchor = ui.QWidget()
+        anchor.theme = "light"
+        self.addCleanup(anchor.deleteLater)
+        with mock.patch.object(ui.CopiedBadge, "flash") as flash:
+            ui.copy_to_clipboard("712C", anchor)
+        self.assertEqual(flash.call_args[0][1], "light")
+        self.assertEqual(QApplication.clipboard().text(), "712C")
 
 
 if __name__ == "__main__":

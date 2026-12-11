@@ -1765,12 +1765,80 @@ class GlassFrame(QFrame):
         painter.end()
 
 
+def widget_theme(widget, default="dark") -> str:
+    """Nearest `theme` attribute up the parent chain ("dark" / "light")."""
+    while widget is not None:
+        theme = getattr(widget, "theme", None)
+        if theme in ("dark", "light"):
+            return theme
+        widget = widget.parentWidget()
+    return default
+
+
+class CopiedBadge(QWidget):
+    """Small rounded translucent pill next to the cursor: never takes focus or mouse input,
+    holds briefly, then fades out and deletes itself. Only one is shown at a time."""
+    HOLD_MS, FADE_MS, RADIUS = 750, 260, 10.0
+    _current = None
+
+    def __init__(self, text, theme="dark"):
+        super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        for attr in (Qt.WidgetAttribute.WA_TranslucentBackground, Qt.WidgetAttribute.WA_ShowWithoutActivating,
+                     Qt.WidgetAttribute.WA_TransparentForMouseEvents, Qt.WidgetAttribute.WA_DeleteOnClose):
+            self.setAttribute(attr)
+        self.theme, self.text = theme, "✓  " + text
+        self.setFont(ui_font(9, QFont.Weight.DemiBold))
+        fm = self.fontMetrics()
+        self.setFixedSize(fm.horizontalAdvance(self.text) + 22, fm.height() + 10)
+        from PyQt6.QtCore import QPropertyAnimation, QEasingCurve
+        self.fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self.fade.setDuration(self.FADE_MS)
+        self.fade.setStartValue(1.0)
+        self.fade.setEndValue(0.0)
+        self.fade.setEasingCurve(QEasingCurve.Type.InQuad)
+        self.fade.finished.connect(self.close)
+        self.hold = QTimer(self, singleShot=True, interval=self.HOLD_MS)
+        self.hold.timeout.connect(self.fade.start)
+        self.hold.start()
+
+    def colors(self):
+        if self.theme == "light":
+            return QColor(255, 255, 255, 232), QColor(15, 23, 42, 40), QColor(15, 23, 42)
+        return QColor(30, 41, 59, 225), QColor(255, 255, 255, 46), QColor(248, 250, 252)
+
+    def paintEvent(self, event):
+        fill, border, ink = self.colors()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(border, 1))
+        p.setBrush(fill)
+        p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
+        p.setPen(QColor(LIVE_GREEN) if self.text.startswith("✓") else ink)
+        fm = self.fontMetrics()
+        x, y = 11, (self.height() + fm.ascent() - fm.descent()) // 2
+        p.drawText(x, y, "✓")
+        p.setPen(ink)
+        p.drawText(x + fm.horizontalAdvance("✓  "), y, self.text[3:])
+
+    @classmethod
+    def flash(cls, text, theme="dark", pos=None):
+        old = cls._current
+        if old is not None and not sip.isdeleted(old):
+            old.close()
+        badge = cls._current = cls(text, theme)
+        pos = pos or QCursor.pos()
+        badge.move(pos + QPoint(14, 16))
+        badge.show()
+        return badge
+
+
 def copy_to_clipboard(text: str, anchor=None) -> str:
-    """Copy and flash a small "Copied" tip near the anchor widget."""
+    """Copy and flash a small "Copied" badge near the cursor."""
     QApplication.clipboard().setText(text or "")
     if anchor is not None and text:
-        from PyQt6.QtWidgets import QToolTip
-        QToolTip.showText(QCursor.pos(), tr("card.copied"), anchor)
+        CopiedBadge.flash(tr("card.copied"), widget_theme(anchor))
     return text or ""
 
 
