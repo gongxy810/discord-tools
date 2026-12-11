@@ -8,3 +8,4 @@ venv/
 !**/config.example.json
 *.sqlite3*
 .env
+!discord-read-info/config.json
