@@ -1,0 +1,147 @@
+"""Intraday helpers (no Qt): readable mentions, option-contract extraction, Discord deep
+links, keyword highlight / noise rules, close-out detection and ET session presets."""
+from __future__ import annotations
+
+import re
+
+from alert_parser import STOP_OUT_RE, classify_message, message_text
+
+# ---------------------------------------------------------------- mentions
+USER_MENTION_RE = re.compile(r"<@!?(\d{5,25})>")
+ROLE_MENTION_RE = re.compile(r"<@&(\d{5,25})>")
+CHANNEL_MENTION_RE = re.compile(r"<#(\d{5,25})>")
+
+
+def resolve_mentions(text: str, names=None, message: dict | None = None) -> str:
+    """`<@&id>` -> `@role name`, `<@id>` / `<@!id>` -> `@user`, `<#id>` -> `#channel`.
+    Uses the message's own `mentions` (user objects) first, then the NameCache; unknown
+    ids degrade to `@role` / `@user` / `#channel` instead of a wall of digits."""
+    if not text or "<" not in text:
+        return text or ""
+    inline = {}
+    for user in (message or {}).get("mentions") or []:
+        if isinstance(user, dict) and user.get("id"):
+            inline[str(user["id"])] = user.get("global_name") or user.get("username") or ""
+
+    def user(m):
+        uid = m.group(1)
+        name = inline.get(uid) or (names.user_name(uid) if names is not None else "")
+        return f"@{name or 'user'}"
+
+    def role(m):
+        name = names.role_name(m.group(1)) if names is not None and hasattr(names, "role_name") else ""
+        return f"@{name or 'role'}"
+
+    def channel(m):
+        name = names.channel_name(m.group(1)) if names is not None else ""
+        return f"#{name or 'channel'}"
+
+    text = ROLE_MENTION_RE.sub(role, text)
+    text = USER_MENTION_RE.sub(user, text)
+    return CHANNEL_MENTION_RE.sub(channel, text)
+
+
+# ---------------------------------------------------------------- contracts
+_TICKER = r"\$?(?P<t>(?-i:[A-Z]{1,5}))"      # tickers are written in capitals ("size 712C" is not one)
+_STRIKE = r"(?P<s>\d{1,5}(?:\.\d+)?)"
+CONTRACT_PATTERNS = (
+    # SPX 7070p / $QQQ 645C / QQQ 645 c
+    re.compile(_TICKER + r"\s+" + _STRIKE + r"\s?(?P<cp>[CP])(?![A-Za-z])", re.IGNORECASE),
+    # IWM C 266 / SPY P600
+    re.compile(_TICKER + r"\s+(?P<cp>[CP])\s?" + _STRIKE + r"\b", re.IGNORECASE),
+    # bare 715P (no ticker)
+    re.compile(r"(?<![\w.])" + _STRIKE + r"\s?(?P<cp>[CP])(?![A-Za-z])", re.IGNORECASE),
+)
+_NOT_TICKERS = {"BTO", "STO", "STC", "BTC", "BUY", "SELL", "LOTTO", "AT", "THE", "AND", "FOR", "IN", "OUT", "ALL"}
+
+
+def extract_contract(text: str) -> str:
+    """First option contract in `text`, normalised: `SPX 7070p`, `QQQ 645c`, `715p`; "" if none."""
+    for pattern in CONTRACT_PATTERNS:
+        for m in pattern.finditer(text or ""):
+            ticker = (m.groupdict().get("t") or "").upper()
+            if ticker in _NOT_TICKERS:
+                ticker = ""
+            contract = f"{m.group('s')}{m.group('cp').lower()}"
+            if ticker or pattern is CONTRACT_PATTERNS[-1]:
+                return f"{ticker} {contract}" if ticker else contract
+    return ""
+
+
+# ---------------------------------------------------------------- deep links
+def message_link(message: dict) -> str:
+    """discord://discord.com/channels/{guild}/{channel}/{message} ("@me" for DMs); "" if incomplete."""
+    message = message or {}
+    channel, message_id = str(message.get("channel_id") or ""), str(message.get("id") or "")
+    if not channel.isdigit() or not message_id.isdigit():
+        return ""
+    guild = str(message.get("guild_id") or "") or "@me"
+    return f"discord://discord.com/channels/{guild}/{channel}/{message_id}"
+
+
+# ---------------------------------------------------------------- keyword rules
+DEFAULT_STRONG_KEYWORDS = "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC"
+DEFAULT_NOISE_KEYWORDS = "good morning|gm|recap"
+
+
+def compile_rule(pattern: str):
+    """Case-insensitive whole-word regex from a `|`-separated rule. Invalid regex syntax
+    falls back to the literal words, so a typo never breaks the monitor. None if empty."""
+    pattern = str(pattern or "").strip().strip("|")
+    if not pattern:
+        return None
+    try:
+        return re.compile(rf"(?<!\w)(?:{pattern})(?!\w)", re.IGNORECASE)
+    except re.error:
+        words = [re.escape(w.strip()) for w in pattern.split("|") if w.strip()]
+        return re.compile(rf"(?<!\w)(?:{'|'.join(words)})(?!\w)", re.IGNORECASE) if words else None
+
+
+def rule_is_valid(pattern: str) -> bool:
+    try:
+        re.compile(str(pattern or ""))
+        return True
+    except re.error:
+        return False
+
+
+class KeywordRules:
+    """strong: highlighted alert; noise: shown as a plain card, never a pinned pop-up.
+    Noise wins when both match ("gm, recap of today's ENTRY" is chatter)."""
+
+    def __init__(self, strong=DEFAULT_STRONG_KEYWORDS, noise=DEFAULT_NOISE_KEYWORDS):
+        self.strong = compile_rule(strong)
+        self.noise = compile_rule(noise)
+
+    @classmethod
+    def from_config(cls, cfg: dict):
+        cfg = cfg or {}
+        return cls(cfg.get("strong_keywords", DEFAULT_STRONG_KEYWORDS), cfg.get("noise_keywords", DEFAULT_NOISE_KEYWORDS))
+
+    def classify(self, message) -> str:
+        """"noise" | "strong" | "" for a message dict or plain text."""
+        text = message_text(message)
+        if self.noise is not None and self.noise.search(text):
+            return "noise"
+        if self.strong is not None and self.strong.search(text):
+            return "strong"
+        return ""
+
+
+def is_trade_signal(message) -> bool:
+    """Entry / trim / stop-out by the alert parser (used by the "signals only" filter)."""
+    return classify_message(message) in ("entry", "trim", "stop_out")
+
+
+def is_close_signal(message) -> bool:
+    """STOP OUT / ALL OUT / STC: the position is over."""
+    return bool(STOP_OUT_RE.search(message_text(message)))
+
+
+# ---------------------------------------------------------------- ET session presets
+# (key, start, end); "all_day" switches the active-hours schedule off (= listen all day).
+ET_PRESETS = (
+    ("all_day", None, None),
+    ("regular", "09:25", "16:05"),
+    ("extended", "08:00", "17:00"),
+)

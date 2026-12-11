@@ -29,7 +29,8 @@ class NameCache:
         self._lock = threading.Lock()
         # guild_icons: guild id -> icon hash, "" = known to have no icon.
         # user_avatars: user id -> avatar hash, "" = known to use the default avatar.
-        self._data = {"guilds": {}, "channels": {}, "users": {}, "guild_icons": {}, "user_avatars": {}}
+        # roles: role id -> name (for readable <@&role> mentions).
+        self._data = {"guilds": {}, "channels": {}, "users": {}, "roles": {}, "guild_icons": {}, "user_avatars": {}}
         self._failed = {}
         self._pending = set()
         try:
@@ -49,6 +50,9 @@ class NameCache:
 
     def user_name(self, key) -> str:
         return self._data["users"].get(str(key or "").strip().lower(), "")
+
+    def role_name(self, role_id) -> str:
+        return self._data["roles"].get(str(role_id or ""), "")
 
     def guild_icon_url(self, guild_id, size=64) -> str:
         icon = self._data["guild_icons"].get(str(guild_id or ""), "")
@@ -121,6 +125,9 @@ class NameCache:
         for channel in (guild.get("channels") or []) + (guild.get("threads") or []):
             if isinstance(channel, dict):
                 changed |= self._set("channels", channel.get("id"), channel.get("name"))
+        for role in guild.get("roles") or []:
+            if isinstance(role, dict):
+                changed |= self._set("roles", role.get("id"), role.get("name"))
         return changed
 
     def update_from_event(self, event_type: str, data) -> bool:
@@ -135,6 +142,9 @@ class NameCache:
             changed = self.update_from_guild(data)
         elif event_type in ("CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_CREATE", "THREAD_UPDATE"):
             changed = self._set("channels", data.get("id"), data.get("name"))
+        elif event_type in ("GUILD_ROLE_CREATE", "GUILD_ROLE_UPDATE"):
+            role = data.get("role") if isinstance(data.get("role"), dict) else {}
+            changed = self._set("roles", role.get("id"), role.get("name"))
         if changed:
             self.save()
         return changed
@@ -162,6 +172,9 @@ class NameCache:
                 changed |= self._set("users", str(author[key]).strip().lower(), name)
         if author.get("id") and "avatar" in author:
             changed |= self._set_user_avatar(author["id"], author.get("avatar"))
+        for user in message.get("mentions") or []:      # readable <@id> mentions later
+            if isinstance(user, dict) and user.get("id"):
+                changed |= self._set("users", str(user["id"]), user.get("global_name") or user.get("username"))
         return changed
 
     # ---- REST fallback

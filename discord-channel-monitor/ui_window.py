@@ -40,6 +40,9 @@ from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
 from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
                             SoundImportError, SoundLibrary, parse_start)
+from signal_tools import (DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
+                          extract_contract, is_close_signal, is_trade_signal, message_link,
+                          resolve_mentions, rule_is_valid)
 from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
                             FAVORITE_DEFAULT_SOUND, FOLLOW_GLOBAL as SOUND_FOLLOW_GLOBAL,
                             MUTE as SOUND_MUTE, WATCH_DEFAULT_SOUND, SoundNotifier, sound_settings)
@@ -189,8 +192,11 @@ def custom_message_toast(message: dict, names=None) -> dict:
                 content = str(embed.get("description") or embed.get("title") or "").strip()
                 if content:
                     break
+    content = resolve_mentions(content, names, message)
     return {
         "source": "CUSTOM",
+        "id": str(message.get("id") or ""),
+        "guild_id": str(guild_id or ""),
         "channel_id": str(message.get("channel_id", "")),
         "channel_name": where,
         "accent": message.get("_accent") or "",
@@ -240,6 +246,8 @@ def load_config() -> dict:
         "active_end": DEFAULT_END,
         "quiet_hide_toast": True,
         "toast_duration": DEFAULT_TOAST_MINUTES,
+        "strong_keywords": DEFAULT_STRONG_KEYWORDS,
+        "noise_keywords": DEFAULT_NOISE_KEYWORDS,
         "watch_slots": DEFAULT_SLOT_COUNT,
         "opacity": 0.92,
         "theme": "dark",
@@ -893,6 +901,37 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         hours_row.addWidget(self.active_end_edit)
         hours_row.addWidget(self.et_label)
         hours_row.addStretch()
+        # One-click ET session presets: fill the schedule (全天 = schedule off).
+        presets_row = QVBoxLayout()               # two lines: fits the narrowest dialog
+        presets_row.setSpacing(4)
+        preset_lines = [QHBoxLayout(), QHBoxLayout()]
+        for line in preset_lines:
+            line.setSpacing(6)
+            presets_row.addLayout(line)
+        self.preset_buttons = {}
+        for index, (key, start, end) in enumerate(ET_PRESETS):
+            button = QPushButton(tr(f"preset.{key}"))
+            button.setToolTip(tr(f"preset.{key}_tip"))
+            button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            button.clicked.connect(lambda *_, s=start, e=end: self.apply_hours_preset(s, e))
+            preset_lines[0 if index < 2 else 1].addWidget(button)
+            self.preset_buttons[key] = button
+        for line in preset_lines:
+            line.addStretch()
+
+        # Keyword rules: strong signals are highlighted; noise is shown as a plain card only.
+        self.strong_input = QLineEdit(str(self.config.get("strong_keywords", DEFAULT_STRONG_KEYWORDS)))
+        self.noise_input = QLineEdit(str(self.config.get("noise_keywords", DEFAULT_NOISE_KEYWORDS)))
+        for field in (self.strong_input, self.noise_input):
+            field.textChanged.connect(lambda *_, f=field: self._mark_rule_validity(f))
+            self._mark_rule_validity(field)
+        self.keywords_help = QLabel(tr("settings.keywords_help"))
+        self.keywords_help.setWordWrap(True)
+        self.keywords_help.setStyleSheet(f"color: {pal(self.theme)['muted']}; font-size: 11px;")
+        noise_box = QVBoxLayout()
+        noise_box.setSpacing(4)
+        noise_box.addWidget(self.noise_input)
+        noise_box.addWidget(self.keywords_help)
 
         def _sync_hours_enabled(on):
             for w in (self.active_start_edit, self.active_end_edit, self.quiet_hide_toast_check):
@@ -1028,7 +1067,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         for key, field in (("token", self.token_input), ("language", self.language_combo),
                            ("channels", self.channel_ids_input), ("filter", self.filter_input),
                            ("dock", self.dock_combo), ("schedule", self.active_hours_check),
-                           ("hours", hours_row), ("quiet", self.quiet_hide_toast_check),
+                           ("hours", hours_row), ("presets", presets_row), ("quiet", self.quiet_hide_toast_check),
+                           ("strong", self.strong_input), ("noise", noise_box),
                            ("toast", toast_box), ("sound", sound_enable_row),
                            ("sound_quiet", self.sound_quiet_check), ("sound_volume", volume_row),
                            ("sound_choice", sound_choice_row),
@@ -1192,6 +1232,12 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.toast_duration_combo.setItemText(len(TOAST_DURATION_PRESETS), tr("settings.toast_custom"))
         self.toast_custom_spin.setSuffix(tr("settings.minutes_suffix"))
         self.toast_help.setText(tr("settings.toast_help"))
+        self.keywords_help.setText(tr("settings.keywords_help"))
+        for key, button in self.preset_buttons.items():
+            button.setText(tr(f"preset.{key}"))
+            button.setToolTip(tr(f"preset.{key}_tip"))
+        for field in (self.strong_input, self.noise_input):
+            self._mark_rule_validity(field)
         self.to_label.setText(tr("settings.to"))
         self.et_label.setText(tr("settings.et"))
         self.theme_check.setText(tr("settings.dark_check"))
@@ -1256,6 +1302,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             btn.setStyleSheet(capsule_button_qss(theme))
         self.hint.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
         self.toast_help.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
+        self.keywords_help.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
         style_scroll_area(self.watch_scroll, theme)
         style_scroll_area(self.fav_scroll, theme)
         style_scroll_area(self.body_scroll, theme)
@@ -1390,6 +1437,24 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.watch_rows_layout.insertWidget(self.watch_rows_layout.count() - 1, row_widget)
         return (row_widget, guild, members, channel)
 
+    def apply_hours_preset(self, start, end):
+        """ET preset buttons: None/None = listen all day (schedule off), else fill the times."""
+        if start is None:
+            self.active_hours_check.setChecked(False)
+            return
+        self.active_hours_check.setChecked(True)
+        for edit, value in ((self.active_start_edit, start), (self.active_end_edit, end)):
+            t = parse_hhmm(value, value)
+            edit.setTime(QTime(t.hour, t.minute))
+
+    @staticmethod
+    def _mark_rule_validity(field):
+        """Invalid regex -> red edge + tip (the monitor still uses the literal words)."""
+        valid = rule_is_valid(field.text())
+        field.setProperty("invalid", not valid)
+        field.setStyleSheet("" if valid else "border: 1px solid #F43F5E;")
+        field.setToolTip("" if valid else tr("settings.regex_invalid"))
+
     def _sync_toast_custom(self, *_):
         self.toast_custom_spin.setVisible(self.toast_duration_combo.currentData() == "custom")
 
@@ -1457,6 +1522,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             "active_end": self.active_end_edit.time().toString("HH:mm"),
             "quiet_hide_toast": self.quiet_hide_toast_check.isChecked(),
             "toast_duration": self.toast_duration_minutes(),
+            "strong_keywords": self.strong_input.text().strip(),
+            "noise_keywords": self.noise_input.text().strip(),
             "watch_slots": self.watch_count_spin.value(),
             "theme": "dark" if self.theme_check.isChecked() else "light",
             "accent": self.accent_combo.currentData(),
@@ -1648,6 +1715,38 @@ class GlassFrame(QFrame):
         painter.end()
 
 
+def copy_to_clipboard(text: str, anchor=None) -> str:
+    """Copy and flash a small "Copied" tip near the anchor widget."""
+    QApplication.clipboard().setText(text or "")
+    if anchor is not None and text:
+        from PyQt6.QtWidgets import QToolTip
+        QToolTip.showText(QCursor.pos(), tr("card.copied"), anchor)
+    return text or ""
+
+
+def open_message_link(message: dict) -> bool:
+    """Open the message in the local Discord app (discord:// deep link)."""
+    link = message_link(message)
+    return bool(link) and QDesktopServices.openUrl(QUrl(link))
+
+
+def message_menu(parent, message: dict, text: str) -> QMenu:
+    """Right-click menu of a card / pop-up: copy text, copy contract (if any), open in Discord."""
+    menu = QMenu(parent)
+    menu.addAction(tr("card.copy_text"), lambda: copy_to_clipboard(text, parent))
+    contract = extract_contract(text)
+    if contract:
+        menu.addAction(tr("card.copy_contract", contract=contract), lambda: copy_to_clipboard(contract, parent))
+    if message_link(message):
+        menu.addAction(tr("card.open_discord"), lambda: open_message_link(message))
+    return menu
+
+
+def copy_contract_or_text(text: str, anchor=None) -> str:
+    """Double-click: the option contract (`SPX 7070p`) if the text has one, else the text."""
+    return copy_to_clipboard(extract_contract(text) or text, anchor)
+
+
 class DiscordMessageCard(GlassFrame):
     """Raw message card (member watches & channel groups): avatar, names, ET time, colour per member."""
     AVATAR_SIZE = 30
@@ -1682,8 +1781,38 @@ class DiscordMessageCard(GlassFrame):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(4)
         outer.addLayout(self._layout, 1)
+        self.rule = self.message.get("_rule", "")          # "strong" | "noise" | ""
+        self.is_signal = bool(self.message.get("_signal"))
+        self.highlight = self.rule == "strong"            # accent border + inner glow
         self._build()
+        for label in (self.where_label, self.time_label):  # channel / time -> open in Discord
+            label.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            label.installEventFilter(self)
+        self.body_label.installEventFilter(self)
         self.refresh_ui()
+
+    def body_text(self) -> str:
+        return self.body_label.text()
+
+    def search_text(self) -> str:
+        """Lower-case text the top filter searches (body, author, server · channel)."""
+        return f"{self.body_label.text()}\n{self.author_name}\n{self.where_label.full_text()}".lower()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.MouseButtonRelease and obj in (self.where_label, self.time_label) \
+                and event.button() == Qt.MouseButton.LeftButton:
+            open_message_link(self.message)
+            return True
+        if event.type() == QEvent.Type.MouseButtonDblClick and obj is self.body_label:
+            copy_contract_or_text(self.body_text(), self)
+        return super().eventFilter(obj, event)
+
+    def mouseDoubleClickEvent(self, event):
+        copy_contract_or_text(self.body_text(), self)
+        super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event):
+        message_menu(self, self.message, self.body_text()).exec(event.globalPos())
 
     def set_avatar(self, pixmap):
         if pixmap is not None and not pixmap.isNull():
@@ -1781,7 +1910,10 @@ class DiscordMessageCard(GlassFrame):
             where = (tr("card.server", id=self.guild_id) + " · " if self.guild_id else "") + f"#{self.channel_id}"
         if self.where_label.full_text() != where:
             self.where_label.setText(where)
-        self.where_label.setToolTip(f"{where}\nServer ID: {self.guild_id or '-'}\nChannel ID: {self.channel_id}")
+        self.where_label.setToolTip(f"{where}\nServer ID: {self.guild_id or '-'}\nChannel ID: {self.channel_id}\n{tr('card.link_tip')}")
+        body = resolve_mentions(self._body_text(), names, self.message)      # names may have arrived
+        if self.body_label.text() != body:
+            self.body_label.setText(body)
         if self.guild_icon_label is not None:
             provider = DiscordMessageCard.guild_icon_provider
             self.set_guild_icon(provider(self.guild_id) if provider else None)
@@ -1800,10 +1932,7 @@ class DiscordMessageCard(GlassFrame):
         self.refresh_names()
         ts = format_card_timestamps(self.message.get("timestamp"))
         self.time_label.setText(ts["et_compact"])
-        self.time_label.setToolTip(tr("card.et_tip", time=ts['et_full'], zone=ts['et_zone']))
-        body = self._body_text()
-        if self.body_label.text() != body:
-            self.body_label.setText(body)
+        self.time_label.setToolTip(tr("card.et_tip", time=ts['et_full'], zone=ts['et_zone']) + "\n" + tr("card.link_tip"))
         for link in self.link_buttons:
             link.setToolTip(tr("card.open_attachment"))
         self.apply_colors()
@@ -2752,11 +2881,16 @@ class MessageToast(QWidget):
     SIZE = (372, 76)
     closed = pyqtSignal()
 
-    def __init__(self, parent_window, parsed: dict, time_str: str = "", persistent=False, duration_ms=0):
+    CLOSE_SECONDS = 30      # a closed-out (STOP OUT / ALL OUT) Favorite pop-up hides after this
+
+    def __init__(self, parent_window, parsed: dict, time_str: str = "", persistent=False, duration_ms=0,
+                 strong=False):
         super().__init__()
         self.parent_window = parent_window
         self.parsed = parsed
         self.persistent = bool(persistent)
+        self.closed_out = False
+        self._close_left = 0
         self.target_pos = None              # where the window's stack layout wants it
         self._slide = None
         self.theme = getattr(parent_window, "theme", "dark")
@@ -2774,7 +2908,7 @@ class MessageToast(QWidget):
         # no margin outside the blur).
         self.card = card = GlassFrame(self, theme=self.theme, accent=accent_color,
                                       radius=self.RADIUS, fills_window=True)
-        card.highlight = self.persistent
+        card.highlight = self.persistent or bool(strong)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(18, 10, 12, 10)
         layout.setSpacing(4)
@@ -2793,6 +2927,11 @@ class MessageToast(QWidget):
         title.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 600; background: transparent;")
         row1.addWidget(title)
         row1.addStretch()
+        self.state_label = QLabel()             # "已平仓 · 30 秒后收起" after a close-out
+        self.state_label.setStyleSheet("color: #FFFFFF; background: #64748B; border-radius: 6px;"
+                                       " padding: 1px 6px; font-size: 10px; font-weight: 700;")
+        self.state_label.hide()
+        row1.addWidget(self.state_label)
         self.time_label = time_label = QLabel(ts["et_compact"])
         time_label.setStyleSheet(f"color: {p['muted']}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent;")
         row1.addWidget(time_label)
@@ -2823,6 +2962,36 @@ class MessageToast(QWidget):
         self.hide_timer.timeout.connect(self.close)
         if not self.persistent and duration_ms > 0:
             self.hide_timer.start(duration_ms)
+        self._tick = QTimer(self)
+        self._tick.setInterval(1000)
+        self._tick.timeout.connect(self._countdown)
+        for label in (self.title_label, self.time_label):     # channel / time -> open in Discord
+            label.setToolTip(tr("card.link_tip"))
+        if parsed.get("closed"):
+            self.mark_closed()
+
+    def mark_closed(self, seconds=None):
+        """The position is over (STOP OUT / ALL OUT): grey "Closed" badge instead of the red
+        alert look, then the pop-up hides itself after a short countdown."""
+        self.closed_out = True
+        self._close_left = int(self.CLOSE_SECONDS if seconds is None else seconds)
+        self.card.set_accent("#64748B")
+        self.state_label.show()
+        self._countdown(first=True)
+        self._tick.start()
+        self.hide_timer.start(self._close_left * 1000)
+
+    def _countdown(self, first=False):
+        if not first:
+            self._close_left = max(0, self._close_left - 1)
+        self.state_label.setText(tr("toast.closing", seconds=self._close_left))
+
+    def _hit(self, label, pos) -> bool:
+        return label.isVisible() and label.geometry().contains(label.parentWidget().mapFrom(self, pos))
+
+    def contextMenuEvent(self, event):
+        text = self.parsed.get("content") or ""
+        message_menu(self, self.parsed, text).exec(event.globalPos())
 
     def retranslate(self, *_):
         """Only the pop-up's own labels change; the Discord message text stays as written."""
@@ -2871,10 +3040,14 @@ class MessageToast(QWidget):
     def closeEvent(self, event):
         super().closeEvent(event)
         self.hide_timer.stop()
+        self._tick.stop()
         self.closed.emit()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            if (self._hit(self.title_label, pos) or self._hit(self.time_label, pos)) and open_message_link(self.parsed):
+                return                                            # jumped to the message in Discord
             if getattr(self.parent_window, "_compact", False):
                 self.parent_window.expand_panel()
             else:
@@ -2914,6 +3087,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.dc_client = None
         self.seen_message_ids = set()
         self._favorite_toasts = {}      # channel_id -> persistent Favorite pop-up (top group, arrival order)
+        self._toasted_ids = set()       # Favorite messages that already had their pop-up (id dedupe)
+        self._fav_watermark = None      # newest stored id per Favorite channel when the link dropped
         self._toasts = []               # ordinary pop-ups, newest first (below every Favorite one)
         self.history = HistoryStore(HISTORY_DB_PATH)
         self.names = NameCache(NAMES_PATH)
@@ -3136,6 +3311,28 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.member_filter_combo.currentIndexChanged.connect(self._filter_combo_changed)
         self.server_filter_combo.currentIndexChanged.connect(self._filter_combo_changed)
         filters_box.addLayout(row_f)
+        # Quick filter: ticker / keyword (live, debounced) + "signals only".
+        row_q = QHBoxLayout()
+        row_q.setSpacing(6)
+        row_q.setContentsMargins(0, 0, 0, 0)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText(tr("filter.search_ph"))
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setFixedHeight(28)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(self.apply_source_filter)
+        self.search_input.textChanged.connect(self._search_timer.start)
+        self.signals_only_btn = QPushButton(tr("filter.signals_only"))
+        self.signals_only_btn.setCheckable(True)
+        self.signals_only_btn.setFixedHeight(28)
+        self.signals_only_btn.setToolTip(tr("filter.signals_only_tip"))
+        self.signals_only_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.signals_only_btn.toggled.connect(self.apply_source_filter)
+        row_q.addWidget(self.search_input, 1)
+        row_q.addWidget(self.signals_only_btn)
+        filters_box.addLayout(row_q)
         self.reload_filter_options()
 
         card_layout.addLayout(filters_box)
@@ -3192,6 +3389,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.apply_theme_styles()
 
         language_bus().changed.connect(self.retranslate_ui)
+        self._build_tray()
         self.bring_to_front()
 
     # ---------------------------------------------------------------- language
@@ -3234,6 +3432,81 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         set_language(code)
         self.retranslate_ui()
 
+    # ---------------------------------------------------------------- tray
+    TRAY_ACTIONS = ("show", "clear_toasts", "toggle_theme", "mute", "open_config", "quit")
+
+    def _build_tray(self):
+        """System-tray icon + right-click menu: every action exactly once (rebuilt menus reuse
+        the same QActions). The icon only appears when the desktop has a tray."""
+        from PyQt6.QtWidgets import QSystemTrayIcon
+        self.tray_menu = QMenu(self)
+        slots = {"show": self.toggle_panel_visible, "clear_toasts": self.clear_toasts,
+                 "toggle_theme": self.toggle_theme, "mute": lambda checked: self.set_sound_enabled(not checked),
+                 "open_config": self.open_config_folder, "quit": self.close}
+        self.tray_actions = {}
+        for key in self.TRAY_ACTIONS:
+            if key == "quit":
+                self.tray_menu.addSeparator()
+            action = self.tray_menu.addAction(tr(f"tray.{key}"))
+            action.setCheckable(key == "mute")
+            action.triggered.connect(slots[key])
+            self.tray_actions[key] = action
+        self.tray_actions["mute"].setChecked(not self.sound_enabled())
+        self.tray = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = QSystemTrayIcon(app_icon(), self)
+            self.tray.setContextMenu(self.tray_menu)
+            self.tray.activated.connect(
+                lambda reason: self.toggle_panel_visible() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+            self.tray.show()
+        self.update_tray_status()
+
+    def retranslate_tray(self):
+        for key, action in getattr(self, "tray_actions", {}).items():
+            action.setText(tr(f"tray.{key}"))
+        self.update_tray_status()
+
+    def update_tray_status(self):
+        """Tray tooltip = connection state; when not connected the icon gets an amber / red dot."""
+        tray = getattr(self, "tray", None)
+        if tray is None:
+            return
+        tray.setToolTip(f"Discord Monitor — {tr(getattr(self, '_status_key', 'status.connecting'))}")
+        icon = app_icon()
+        if not self._connected:
+            pixmap = icon.pixmap(32, 32)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor("#FFFFFF"), 2))
+            painter.setBrush(QColor(getattr(self, "_status_color", "#F59E0B")))
+            painter.drawEllipse(QRectF(17, 17, 13, 13))
+            painter.end()
+            icon = QIcon(pixmap)
+        tray.setIcon(icon)
+
+    def notify_tray(self, title, body):
+        tray = getattr(self, "tray", None)
+        if tray is not None and tray.isVisible():
+            from PyQt6.QtWidgets import QSystemTrayIcon
+            tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Warning, 6000)
+
+    def toggle_panel_visible(self):
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.showNormal()
+            self.bring_to_front()
+
+    def open_config_folder(self) -> str:
+        """Open the folder of the config file (Explorer selects the file on Windows)."""
+        path = os.path.abspath(CONFIG_PATH)
+        if sys.platform == "win32" and os.path.exists(path):
+            import subprocess
+            subprocess.Popen(["explorer", "/select,", path])
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
+        return path
+
     def retranslate_ui(self, *_):
         """Re-label the main window, its cards, the ⭐ Favorite area and the edge tab."""
         if self._closing:
@@ -3247,6 +3520,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.recover_btn.setToolTip(tr("recover.tip"))
         for lbl in self.filter_labels:
             lbl.setText(tr(lbl.property("i18n_key")))
+        self.search_input.setPlaceholderText(tr("filter.search_ph"))
+        self.signals_only_btn.setText(tr("filter.signals_only"))
+        self.signals_only_btn.setToolTip(tr("filter.signals_only_tip"))
+        self.retranslate_tray()
         for combo in (self.member_filter_combo, self.server_filter_combo):
             if combo.count():
                 combo.setItemText(0, tr("filter.all"))
@@ -3254,7 +3531,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         tip = translate_status(self._status_tip_raw)
         self.status_text.setToolTip(tip)
         self.status_dot.setToolTip(tip)
-        self.connection_notice.setText(translate_status(self._notice_raw))
+        self._set_notice(self._notice_raw, getattr(self, "_notice_key", ""))
         self.market_lbl.setText(schedule_text(self.config))
         self.favorites_section.set_theme(self.theme)
         for card in self.signals_container.findChildren(DiscordMessageCard):
@@ -3268,9 +3545,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._status_key = key
         self.status_text.setText(tr(key))
 
-    def _set_notice(self, raw):
-        self._notice_raw = raw or ""
-        self.connection_notice.setText(translate_status(self._notice_raw))
+    def _set_notice(self, raw, key=""):
+        """Red / amber notice under the header: a raw status text, or an i18n key."""
+        self._notice_raw, self._notice_key = raw or "", key
+        self.connection_notice.setText(tr(key) if key else translate_status(self._notice_raw))
 
     def bring_to_front(self):
         """WindowStaysOnTopHint keeps it above normal windows; this re-raises it."""
@@ -3291,8 +3569,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def update_status(self, text: str):
         halted = '已停止' in text
         waiting = '等待网络恢复' in text
-        self._set_notice(text if halted or waiting else '')
-        self.connection_notice.setVisible(halted or waiting)
+        dropped = not halted and not waiting and ("断开" in text or "重连" in text)
+        if dropped:      # loud amber notice while the Gateway is down / reconnecting
+            self._set_notice("", "status.disconnected_notice")
+            self.connection_notice.setStyleSheet('color: #F59E0B; font-size: 11px; font-weight: 600; background: transparent;')
+        else:
+            self._set_notice(text if halted or waiting else '')
+            self.connection_notice.setStyleSheet('color: #F43F5E; font-size: 11px; background: transparent;')
+        self.connection_notice.setVisible(halted or waiting or dropped)
         self.recover_btn.setVisible(halted)
         self._status_tip_raw = text
         self.status_dot.setToolTip(translate_status(text))
@@ -3319,6 +3603,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.status_text.setStyleSheet("color: #64748B; font-size: 10px;")
         self.update_edge_label()   # after the connection state is known (avatar vs red dot)
         self.update_header_identity()
+        self.update_tray_status()
 
     def _set_status_color(self, color):
         # Green = connected: the edge tab shows the account avatar, anything else the red dot.
@@ -3413,6 +3698,16 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         for combo in (getattr(self, "member_filter_combo", None), getattr(self, "server_filter_combo", None)):
             if combo is not None:
                 combo.setStyleSheet(qss)
+        if getattr(self, "search_input", None) is not None:
+            p, a = pal(self.theme), accent_colors()[0]
+            self.search_input.setStyleSheet(
+                f"QLineEdit {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['control_border']};"
+                f" border-radius: 8px; padding: 2px 8px; font-family: {UI_FONT_CSS}; font-size: 12px; }}")
+            self.signals_only_btn.setStyleSheet(
+                f"QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};"
+                f" border-radius: 8px; padding: 2px 10px; font-family: {UI_FONT_CSS}; font-size: 12px; }}"
+                f" QPushButton:hover {{ background: {p['control_hover']}; }}"
+                f" QPushButton:checked {{ background: {a}; color: #FFFFFF; border-color: {a}; font-weight: 600; }}")
 
     @staticmethod
     def card_matches_filters(widget, member_filter: str, server_filter: str) -> bool:
@@ -3430,15 +3725,23 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 return False
         return True
 
+    def card_visible(self, card) -> bool:
+        """Member / server drop-downs + the top search box (ticker or keyword) + "signals only"."""
+        if not self.card_matches_filters(card, getattr(self, "member_filter", "ALL"), getattr(self, "server_filter", "ALL")):
+            return False
+        if getattr(self, "signals_only_btn", None) is not None and self.signals_only_btn.isChecked() \
+                and not (getattr(card, "is_signal", False) or getattr(card, "rule", "") == "strong"):
+            return False
+        query = self.search_input.text().strip().lower() if getattr(self, "search_input", None) is not None else ""
+        return not query or all(word in card.search_text() for word in query.split())
+
     def apply_source_filter(self):
-        member_f = getattr(self, "member_filter", "ALL")
-        server_f = getattr(self, "server_filter", "ALL")
         for i in range(self.signals_layout.count()):
             item = self.signals_layout.itemAt(i)
             w = item.widget() if item else None
             if not w or not getattr(w, "source", None):
                 continue
-            w.setVisible(self.card_matches_filters(w, member_f, server_f))
+            w.setVisible(self.card_visible(w))
 
     def sound_enabled(self) -> bool:
         return sound_settings(self.config)["sound_enabled"]
@@ -3451,6 +3754,11 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.sound_btn.blockSignals(False)
         self.sound_btn.set_kind("sound_on" if on else "sound_off")
         self.sound_btn.setToolTip(tr("tip.sound_mute" if on else "tip.sound_unmute"))
+        mute = getattr(self, "tray_actions", {}).get("mute")
+        if mute is not None:
+            mute.blockSignals(True)
+            mute.setChecked(not on)
+            mute.blockSignals(False)
 
     def toggle_sound(self, *_):
         """一键静音 / 开启: flips the global sound_enabled, saves it, and updates an open
@@ -3927,12 +4235,12 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 self._pending_messages.append(data)
                 return
             self.history.save(channel_id, [data], advance=self._history_ok)
+        rule = self.keyword_rules().classify(data)        # "strong" | "noise" | ""
         if alert_hit:
             self.add_favorite_message(data)
             if not is_history:
                 self.mark_unread(data)
-                fav = dict(data, _accent=FAVORITE_TOAST_ACCENT)
-                self.show_toast_popup(custom_message_toast(fav, self.names), self._et_time(data), persistent=True)
+                self.favorite_popup(data, rule)
             if not member_hit and not group_hit:
                 return
 
@@ -3953,21 +4261,22 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.seen_message_ids.add(msg_id)
 
         card_data = dict(data, _source="MEMBER" if member_hit else "CUSTOM",
-                         _accent=color_for_message(data, self.config.get("member_watches")) or "#38BDF8")
+                         _accent=color_for_message(data, self.config.get("member_watches")) or "#38BDF8",
+                         _rule=rule, _signal=is_trade_signal(data))
         if self.names.learn_from_message(data):
             self.names.save()
             self.reload_filter_options()
         self._request_names([data.get("guild_id")], [channel_id])
         card = DiscordMessageCard(card_data, parent=self.signals_container, theme=self.theme)
         if not self._rebuilding_history:      # the rebuild filters once at the end
-            card.setVisible(self.card_matches_filters(card, getattr(self, "member_filter", "ALL"),
-                                                      getattr(self, "server_filter", "ALL")))
+            card.setVisible(self.card_visible(card))
         self.signals_layout.insertWidget(0, card)
         self._trim_cards()
         if not is_history:
             self.mark_unread(data)
-            if not alert_hit:      # a Favorite message already has its persistent pop-up
-                self.show_toast_popup(custom_message_toast(card_data, self.names), self._et_time(data))
+            if not alert_hit and rule != "noise":      # Favorite: own pop-up; noise: card only
+                self.show_toast_popup(custom_message_toast(card_data, self.names), self._et_time(data),
+                                      strong=rule == "strong")
 
     def _trim_cards(self):
         """Keep the list at MAX_CARDS: the oldest cards leave the list (still in history)."""
@@ -3977,6 +4286,33 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.signals_layout.removeWidget(card)
             card.hide()
             card.deleteLater()
+
+    RECOVER_PER_CHANNEL = 3      # newest messages checked per Favorite channel after a reconnect
+
+    def favorite_watermark(self) -> dict:
+        """Newest stored message id per Favorite channel (channels with none are skipped)."""
+        marks = {}
+        for channel_id in self.get_alert_channel_ids():
+            newest = self.history.recent(channel_id, 1)
+            if newest:
+                marks[channel_id] = int(newest[-1].get("id") or 0)
+        return marks
+
+    def recover_missed_favorites(self) -> list:
+        """After a reconnect's catch-up: messages newer than the watermark (at most
+        RECOVER_PER_CHANNEL per channel, deduplicated by id) count as unread and the newest one
+        per channel gets its pinned pop-up. Returns the recovered messages."""
+        marks, self._fav_watermark = self._fav_watermark, None
+        recovered = []
+        for channel_id, last in (marks or {}).items():
+            missed = [m for m in self.history.recent(channel_id, self.RECOVER_PER_CHANNEL)
+                      if int(m.get("id") or 0) > last and str(m.get("id")) not in self._toasted_ids]
+            for message in missed:
+                self.mark_unread(message)
+            if missed:
+                self.favorite_popup(missed[-1])
+            recovered += missed
+        return recovered
 
     def _keywords(self):
         text = self.config.get("filter_keyword", "").strip()
@@ -3997,7 +4333,29 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         """Newest ordinary pop-up (None if there is none)."""
         return self._toasts[0] if self._toasts else None
 
-    def show_toast_popup(self, parsed: dict, time_str: str, force: bool = False, persistent: bool = False):
+    def keyword_rules(self) -> KeywordRules:
+        """Strong / noise rules from the config (recompiled only when the text changes)."""
+        key = (self.config.get("strong_keywords", DEFAULT_STRONG_KEYWORDS), self.config.get("noise_keywords", DEFAULT_NOISE_KEYWORDS))
+        if getattr(self, "_rules_key", None) != key:
+            self._rules_key, self._rules = key, KeywordRules(*key)
+        return self._rules
+
+    def favorite_popup(self, message: dict, rule=None) -> bool:
+        """Pinned pop-up for a Favorite channel message, once per message id. Noise gets none;
+        STOP OUT / ALL OUT / STC turns the channel's pop-up into a "Closed" countdown."""
+        rule = self.keyword_rules().classify(message) if rule is None else rule
+        message_id = str(message.get("id") or "")
+        if rule == "noise" or (message_id and message_id in self._toasted_ids):
+            return False
+        if message_id:
+            self._toasted_ids.add(message_id)
+        parsed = custom_message_toast(dict(message, _accent=FAVORITE_TOAST_ACCENT), self.names)
+        parsed["closed"] = is_close_signal(message)
+        self.show_toast_popup(parsed, self._et_time(message), persistent=True)
+        return True
+
+    def show_toast_popup(self, parsed: dict, time_str: str, force: bool = False, persistent: bool = False,
+                         strong: bool = False):
         """Persistent (Favorite channel): one per channel, replaced in place by that channel's
         next message, no timer, closed only by ×. Ordinary: newest on top of its group, hides
         after toast_duration, at most MAX_ORDINARY_TOASTS. Favorite pop-ups always sit above
@@ -4016,7 +4374,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                     old.close()
                 toast.closed.connect(lambda c=channel_id, t=toast: self._forget_favorite_toast(c, t))
             else:
-                toast = MessageToast(self, parsed, time_str, duration_ms=toast_duration_ms(self.config))
+                toast = MessageToast(self, parsed, time_str, duration_ms=toast_duration_ms(self.config), strong=strong)
                 self._toasts.insert(0, toast)
                 for extra in self._toasts[self.MAX_ORDINARY_TOASTS:]:
                     extra.close()
@@ -4025,6 +4383,11 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             toast.show()
         except Exception as e:
             print(f"[DiscordChannelMonitor] Failed to show toast: {e}", file=sys.stderr)
+
+    def clear_toasts(self):
+        """Close every pop-up (tray menu)."""
+        for toast in self.toast_stack():
+            toast.close()
 
     def toast_stack(self) -> list:
         """Live pop-ups top to bottom: every Favorite one, then the ordinary ones."""
@@ -4144,6 +4507,11 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def _connection_status(self, generation, text):
         if self._closing or generation != self._generation:
             return
+        dropped = '断开' in text or '重连' in text or '等待网络恢复' in text
+        if dropped and self._connected and self._fav_watermark is None:
+            # Remember where each Favorite channel stood: what arrives after this is "missed".
+            self._fav_watermark = self.favorite_watermark()
+            self.notify_tray(tr("tray.disconnected_title"), tr("tray.disconnected_body"))
         if '已停止自动监听' in text:
             self._monitoring_halted = True
             self._stop_monitoring()
@@ -4222,6 +4590,12 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._history_ok = success
         self._loading_history = False
         self._rebuild_history()
+        favorites = set(self.get_alert_channel_ids())
+        for message in pending:                 # live Favorite messages buffered during the sync
+            if str(message.get("channel_id", "")) in favorites:
+                self.mark_unread(message)
+                self.favorite_popup(message)
+        self.recover_missed_favorites()
 
         # Buffered live messages that made it onto the list also get their pop-up.
         watches = self.config.get("member_watches")
@@ -4440,6 +4814,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 toast.close()
             except RuntimeError:
                 pass
+        if getattr(self, "tray", None) is not None:
+            self.tray.hide()          # no ghost icon left in the tray
         self._favorite_toasts = {}
         self._toasts = []
         client = self.dc_client
