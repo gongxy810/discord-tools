@@ -225,8 +225,8 @@ class TestWindowHistory(unittest.TestCase):
         self.assertEqual(member_combo.itemText(member_combo.findData('alice')), 'Alice Nick')
 
     def test_toast_persistent_mode_closes_only_on_x(self):
-        toast = ui.MessageToast(self.window, ui.custom_message_toast(self.member_message(1, '777', 'alice')), '01-01 10:00:00')
-        toast.restart_countdown(ui.toast_duration_ms({'toast_duration': 0}))   # 一直常驻
+        toast = ui.MessageToast(self.window, ui.custom_message_toast(self.member_message(1, '777', 'alice')), '01-01 10:00:00',
+                                duration_ms=ui.toast_duration_ms({'toast_duration': 0}))   # 一直常驻
         self.assertFalse(toast.hide_timer.isActive())
         toast.show()
         toast.close_button.click()
@@ -235,7 +235,7 @@ class TestWindowHistory(unittest.TestCase):
     def test_quiet_hours_mute_toast_but_keep_message_and_status(self):
         shown = []
         self.window.show_toast_popup = ui.DiscordChannelMonitorWindow.show_toast_popup.__get__(self.window)
-        with patch.object(ui, 'MessageToast', side_effect=lambda *a: shown.append(a) or __import__('unittest.mock').mock.Mock()):
+        with patch.object(ui, 'MessageToast', side_effect=lambda *a, **k: shown.append(a) or __import__('unittest.mock').mock.Mock()):
             self.window.config.update(active_hours_enabled=True, active_start='00:00', active_end='00:01', quiet_hide_toast=True)
             self.window.handle_incoming_signal(self.member_message(1, '777', 'alice'))
             self.assertEqual(shown, [])
