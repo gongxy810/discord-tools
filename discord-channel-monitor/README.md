@@ -37,13 +37,13 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - Cards show thumbnails. Click one to open a large preview that zooms with the mouse wheel.
 
 ### 4. Active / quiet hours & pop-up alerts
-- Set your own active hours (for example `08:00–17:00` ET).
+- Set your own active hours (for example `08:00–17:00` ET), or use the one-click ET presets next to them: **All day** (schedule off), **Market 09:25–16:05** and **Extended 08:00–17:00**.
 - **Quiet hours**: the connection stays up and new messages are recorded silently on the panel.
 - **Active hours**: new messages also appear in a separate pop-up.
   - **Favorite channels** (Current entry, TRIM, STOP OUT …): the pop-up has a red border with a soft inner glow and **never times out**. It closes only when you click ×. A newer message from the same channel replaces it in place; different Favorite channels stack below each other.
-  - **Ordinary member messages**: the pop-up hides after **3 minutes (180 s) by default**. Up to 3 are shown at once, newest first.
+  - **Ordinary member messages**: the pop-up hides after **3 minutes (180 s) by default**. Up to 3 are shown at once, newest first. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×; it does not affect Favorite pop-ups.
   - **Stacking:** all pop-ups form one column next to the panel (or the edge tab). Favorite pop-ups always come first, and ordinary pop-ups always start below the last Favorite one, with an 8 px gap. Nothing can cover a Favorite pop-up's text or its × button. Whenever a pop-up appears, is replaced, times out or is closed, the column re-stacks with a short slide, leaving no gaps or overlaps.
-  - **Glass:** every pop-up is a see-through glass window with the native Windows acrylic blur and the Light / Dark theme tint, matching the main panel. The desktop shows through, while the text stays high-contrast. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×. This setting does not affect Favorite pop-ups.
+  - **Glass:** every pop-up is a see-through glass window with the native Windows acrylic blur and the Light / Dark theme tint, matching the main panel. The desktop shows through, while the text stays high-contrast.
 - The message list shows the newest 300 cards (older ones stay in the local history). Cards are built once; name and language updates only change their text, so the list never flickers into avatar-only cards.
 
 ### 5. Sound alerts (8 built-in tones, your own sounds, one tone per row)
@@ -99,6 +99,20 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - The panel, pop-up, Settings dialog, edge tab and image preview switch **immediately**, with no restart. The choice is saved in the config (`language`).
 - You can also switch in Settings; **Cancel** restores the previous language.
 - Messages written by Discord members are always shown exactly as written; they are never translated.
+
+### 9. Intraday tools
+- **Readable mentions**: `<@&role>`, `<@user>` and `<#channel>` in cards and pop-ups show as `@role name`, `@user name` and `#channel name`. Names come from what the app already learned from Discord (server roles, mentioned users, channels); unknown ones show as `@role` / `@user` / `#channel` instead of long numbers.
+- **Copy & jump**:
+  - Double-click a card to copy the option contract in it (`SPX 7070p`, `QQQ 645c`), or the whole text if there is none.
+  - Right-click a card or pop-up: **Copy text**, **Copy contract …**, **Open in Discord**.
+  - Click a card's server · channel or time, or a pop-up's title or time, to open the original message in the Discord app (`discord://discord.com/channels/{guild}/{channel}/{message}`).
+- **Closed positions**: when a Favorite channel posts `STOP OUT` / `ALL OUT` / `STC`, its pinned pop-up turns grey with a **Closed · hides in 30s** badge and closes itself after the countdown, so you never mistake it for an open position.
+- **Keyword rules** (Settings, `|`-separated, regex allowed, whole words, case-insensitive):
+  - **Strong keywords** (default `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC`): the card and the pop-up get a highlighted border.
+  - **Noise keywords** (default `good morning|gm|recap`): shown as a plain card only, with no pop-up (and no pinned pop-up for Favorite channels). Noise wins when both match. An invalid regex gets a red edge and is matched as plain words meanwhile.
+- **Quick filter** at the top of the panel: type a ticker or keyword (`SPX`, `QQQ`) to filter the cards live, or press **Signals only** to show only entries, trims and stop-outs / closes (plus strong-keyword hits). It works together with the member and server drop-downs.
+- **Connection drops**: while the Discord Gateway is down or reconnecting, an amber notice shows under the header and the tray icon gets a coloured dot, with a one-time tray notification. After the reconnect, the app's usual catch-up fetches the recent history; up to the 3 newest Favorite messages per channel that arrived during the gap are counted as unread, and the newest gets its pinned pop-up. Every message is handled once, by message ID.
+- **Tray icon** (right-click): **Show / hide panel**, **Clear all pop-ups**, **Toggle light / dark**, **Mute all sounds** (in step with the header speaker button), **Open config folder** and **Quit**. Left-click shows or hides the panel.
 
 ---
 

@@ -55,7 +55,8 @@ class DiscordGatewayClient:
     NETWORK_COOLDOWN_SECONDS = 300.0
     STABLE_SECONDS = 300.0
 
-    NAME_EVENTS = {"READY", "GUILD_CREATE", "GUILD_UPDATE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_CREATE", "THREAD_UPDATE"}
+    NAME_EVENTS = {"READY", "GUILD_CREATE", "GUILD_UPDATE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_CREATE", "THREAD_UPDATE",
+                   "GUILD_ROLE_CREATE", "GUILD_ROLE_UPDATE"}
     GATEWAY_URL = "wss://gateway.discord.gg/?v=9&encoding=json"
 
     def __init__(self, token: str, target_channel_ids: Union[str, List[str]], on_message_callback: Callable[[dict], None], on_status_callback: Optional[Callable[[str], None]] = None, should_connect: Optional[Callable[[], bool]] = None, message_filter: Optional[Callable[[dict], bool]] = None, on_event_callback: Optional[Callable[[str, dict], None]] = None):
