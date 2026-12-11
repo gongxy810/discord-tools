@@ -29,8 +29,11 @@ class NameCache:
         self._lock = threading.Lock()
         # guild_icons: guild id -> icon hash, "" = known to have no icon.
         # user_avatars: user id -> avatar hash, "" = known to use the default avatar.
-        # roles: role id -> name (for readable <@&role> mentions).
-        self._data = {"guilds": {}, "channels": {}, "users": {}, "roles": {}, "guild_icons": {}, "user_avatars": {}}
+        # roles: role id -> name (readable <@&role> mentions); role_guilds: guild ids whose
+        # role list is known; channel_guilds: channel id -> guild id (REST messages carry no
+        # guild_id, so a <@&role> there is resolved through its channel's server).
+        self._data = {"guilds": {}, "channels": {}, "users": {}, "roles": {}, "role_guilds": {},
+                      "channel_guilds": {}, "guild_icons": {}, "user_avatars": {}}
         self._failed = {}
         self._pending = set()
         try:
@@ -53,6 +56,17 @@ class NameCache:
 
     def role_name(self, role_id) -> str:
         return self._data["roles"].get(str(role_id or ""), "")
+
+    def guild_of(self, channel_id) -> str:
+        return self._data["channel_guilds"].get(str(channel_id or ""), "")
+
+    def message_guild(self, message: dict) -> str:
+        """The message's server: its own guild_id, else the one its channel belongs to."""
+        message = message or {}
+        return str(message.get("guild_id") or "") or self.guild_of(message.get("channel_id"))
+
+    def roles_known(self, guild_id) -> bool:
+        return str(guild_id or "") in self._data["role_guilds"]
 
     def guild_icon_url(self, guild_id, size=64) -> str:
         icon = self._data["guild_icons"].get(str(guild_id or ""), "")
@@ -125,10 +139,18 @@ class NameCache:
         for channel in (guild.get("channels") or []) + (guild.get("threads") or []):
             if isinstance(channel, dict):
                 changed |= self._set("channels", channel.get("id"), channel.get("name"))
-        for role in guild.get("roles") or []:
+                changed |= self._set("channel_guilds", channel.get("id"), gid)
+        if isinstance(guild.get("roles"), list):
+            changed |= self.set_roles(gid, guild["roles"])
+        return changed
+
+    def set_roles(self, guild_id, roles) -> bool:
+        """A server's role list (Gateway guild payload or GET /guilds/{id}/roles)."""
+        changed = False
+        for role in roles or []:
             if isinstance(role, dict):
                 changed |= self._set("roles", role.get("id"), role.get("name"))
-        return changed
+        return self._set("role_guilds", guild_id, "1") | changed
 
     def update_from_event(self, event_type: str, data) -> bool:
         """Handle READY / GUILD_CREATE / GUILD_UPDATE / CHANNEL_* / THREAD_* dispatches."""
@@ -142,6 +164,7 @@ class NameCache:
             changed = self.update_from_guild(data)
         elif event_type in ("CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_CREATE", "THREAD_UPDATE"):
             changed = self._set("channels", data.get("id"), data.get("name"))
+            changed |= self._set("channel_guilds", data.get("id"), data.get("guild_id"))
         elif event_type in ("GUILD_ROLE_CREATE", "GUILD_ROLE_UPDATE"):
             role = data.get("role") if isinstance(data.get("role"), dict) else {}
             changed = self._set("roles", role.get("id"), role.get("name"))
@@ -172,21 +195,24 @@ class NameCache:
                 changed |= self._set("users", str(author[key]).strip().lower(), name)
         if author.get("id") and "avatar" in author:
             changed |= self._set_user_avatar(author["id"], author.get("avatar"))
+        changed |= self._set("channel_guilds", message.get("channel_id"), message.get("guild_id"))
         for user in message.get("mentions") or []:      # readable <@id> mentions later
             if isinstance(user, dict) and user.get("id"):
                 changed |= self._set("users", str(user["id"]), user.get("global_name") or user.get("username"))
         return changed
 
     # ---- REST fallback
-    def missing(self, guild_ids=(), channel_ids=()):
-        """(kind, id) pairs worth one REST lookup: not cached, not in flight, not recently failed."""
+    def missing(self, guild_ids=(), channel_ids=(), role_guild_ids=()):
+        """(kind, id) pairs worth one REST lookup: not cached, not in flight, not recently failed.
+        kind "roles" = a server whose role list is unknown (GET /guilds/{id}/roles)."""
         now = time.time()
         out = []
+        known_in = {"guilds": "guilds", "channels": "channels", "roles": "role_guilds"}
         with self._lock:
-            for kind, ids in (("guilds", guild_ids), ("channels", channel_ids)):
+            for kind, ids in (("guilds", guild_ids), ("channels", channel_ids), ("roles", role_guild_ids)):
                 for raw in ids:
                     key = str(raw or "").strip()
-                    known = key in self._data[kind] and (kind != "guilds" or key in self._data["guild_icons"])
+                    known = key in self._data[known_in[kind]] and (kind != "guilds" or key in self._data["guild_icons"])
                     if not key.isdigit() or known or (kind, key) in self._pending:
                         continue
                     if now - self._failed.get((kind, key), 0) < FAILED_RETRY_SECONDS:
@@ -253,8 +279,20 @@ class NameCache:
     def resolve(self, kind: str, key: str, fetch_json) -> bool:
         """fetch_json(path) -> dict or None. Records failures so the ID is not re-requested soon."""
         try:
+            if kind == "roles":
+                body = fetch_json(f"/guilds/{key}/roles")
+                if not isinstance(body, list):
+                    self._failed[(kind, key)] = time.time()
+                    return False
+                changed = self.set_roles(key, body)
+                if changed:
+                    self.save()
+                return changed
             body = fetch_json(f"/{kind}/{key}")
             name = body.get("name") if isinstance(body, dict) else None
+            if kind == "channels" and isinstance(body, dict) and body.get("guild_id"):
+                if self._set("channel_guilds", key, body["guild_id"]):
+                    self.save()
             if kind == "guilds" and isinstance(body, dict) and name:
                 changed = self.update_from_guild(dict(body, id=key))
                 changed |= self._set_icon(key, body.get("icon"))  # absent/None -> known "no icon"

@@ -101,9 +101,9 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - Messages written by Discord members are always shown exactly as written; they are never translated.
 
 ### 9. Intraday tools
-- **Readable mentions**: `<@&role>`, `<@user>` and `<#channel>` in cards and pop-ups show as `@role name`, `@user name` and `#channel name`. Names come from what the app already learned from Discord (server roles, mentioned users, channels); unknown ones show as `@role` / `@user` / `#channel` instead of long numbers.
+- **Readable mentions**: `<@&role>`, `<@user>` and `<#channel>` in cards and pop-ups show as `@role name`, `@user name` and `#channel name`. Names come from what the app already learned from Discord (server roles, mentioned users, channels); unknown ones show as `@role` / `@user` / `#channel` instead of long numbers. This also applies to the Favorite area and the pinned bar. When a server's role list is unknown (history messages carry no server ID), the app maps channel → server and reads that server's roles once with your token, then caches them.
 - **Copy & jump**:
-  - Double-click a card to copy the option contract in it (`SPX 7070p`, `QQQ 645c`), or the whole text if there is none.
+  - Double-click a card, a Favorite message or the pinned bar (body, author or avatar) to copy the option contract in it (`712C`, `SPX 7070p`, `QQQ 645c`), or the whole text if there is none. A "Copied" tip appears by the cursor.
   - Right-click a card or pop-up: **Copy text**, **Copy contract …**, **Open in Discord**.
   - Click a card's server · channel or time, or a pop-up's title or time, to open the original message in the Discord app (`discord://discord.com/channels/{guild}/{channel}/{message}`).
 - **Closed positions**: when a Favorite channel posts `STOP OUT` / `ALL OUT` / `STC`, its pinned pop-up turns grey with a **Closed · hides in 30s** badge and closes itself after the countdown, so you never mistake it for an open position.

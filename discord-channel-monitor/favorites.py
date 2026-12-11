@@ -60,6 +60,10 @@ def compact_message(message: dict) -> dict:
         "content": message_text(message),
         "kind": classify_message(message),
         "timestamp": str(message.get("timestamp") or ""),
+        # mentioned users' names (readable <@id> without a name lookup)
+        "mentions": [{"id": str(u.get("id") or ""), "username": u.get("username") or "",
+                      "global_name": u.get("global_name") or ""}
+                     for u in (message.get("mentions") or []) if isinstance(u, dict) and u.get("id")],
         "author_name": str(member.get("nick") or author.get("global_name") or author.get("username")
                            or message.get("author_name") or ""),
         "attachments": [{"url": a.get("url") or "", "filename": a.get("filename") or "",

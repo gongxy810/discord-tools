@@ -40,7 +40,8 @@ from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
 from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
                             SoundImportError, SoundLibrary, parse_start)
-from signal_tools import (DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
+from alert_parser import message_text
+from signal_tools import (ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
                           extract_contract, is_close_signal, is_trade_signal, message_link,
                           resolve_mentions, rule_is_valid)
 from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
@@ -1796,7 +1797,49 @@ def copy_contract_or_text(text: str, anchor=None) -> str:
     return copy_to_clipboard(extract_contract(text) or text, anchor)
 
 
-class DiscordMessageCard(GlassFrame):
+def readable_text(message: dict) -> str:
+    """A message's text with mentions resolved through the shared name cache."""
+    message = message or {}
+    return resolve_mentions(str(message.get("content") or ""), DiscordMessageCard.name_cache, message)
+
+
+class MessageActions:
+    """Copy / jump behaviour shared by list cards, Favorite rows and the pinned entry bar:
+    double-click anywhere copies the contract (else the text), right-click opens the menu,
+    clicking `link_labels` (time / channel) opens the message in Discord. Child labels
+    are watched with an event filter so none of them can swallow the double-click."""
+    link_labels = ()
+
+    def watch_children(self, labels):
+        """Text labels to watch (not thumbnails / attachment links: they keep their own clicks)."""
+        for label in labels:
+            label.installEventFilter(self)
+        for label in self.link_labels:
+            label.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+
+    def action_text(self) -> str:
+        raise NotImplementedError
+
+    def eventFilter(self, obj, event):
+        et = event.type()
+        if et == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+            copy_contract_or_text(self.action_text(), self)
+            return True
+        if et == QEvent.Type.MouseButtonRelease and obj in self.link_labels \
+                and event.button() == Qt.MouseButton.LeftButton and open_message_link(self.message or {}):
+            return True
+        return super().eventFilter(obj, event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            copy_contract_or_text(self.action_text(), self)
+        super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event):
+        message_menu(self, self.message or {}, self.action_text()).exec(event.globalPos())
+
+
+class DiscordMessageCard(MessageActions, GlassFrame):
     """Raw message card (member watches & channel groups): avatar, names, ET time, colour per member."""
     AVATAR_SIZE = 30
     GUILD_ICON_SIZE = 16
@@ -1834,34 +1877,19 @@ class DiscordMessageCard(GlassFrame):
         self.is_signal = bool(self.message.get("_signal"))
         self.highlight = self.rule == "strong"            # accent border + inner glow
         self._build()
-        for label in (self.where_label, self.time_label):  # channel / time -> open in Discord
-            label.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            label.installEventFilter(self)
-        self.body_label.installEventFilter(self)
+        self.link_labels = (self.where_label, self.time_label)   # channel / time -> open in Discord
+        self.watch_children((self.avatar_label, self.author_label, self.where_label, self.time_label, self.body_label))
         self.refresh_ui()
 
     def body_text(self) -> str:
         return self.body_label.text()
 
+    action_text = body_text
+
     def search_text(self) -> str:
         """Lower-case text the top filter searches (body, author, server · channel)."""
         return f"{self.body_label.text()}\n{self.author_name}\n{self.where_label.full_text()}".lower()
 
-    def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.MouseButtonRelease and obj in (self.where_label, self.time_label) \
-                and event.button() == Qt.MouseButton.LeftButton:
-            open_message_link(self.message)
-            return True
-        if event.type() == QEvent.Type.MouseButtonDblClick and obj is self.body_label:
-            copy_contract_or_text(self.body_text(), self)
-        return super().eventFilter(obj, event)
-
-    def mouseDoubleClickEvent(self, event):
-        copy_contract_or_text(self.body_text(), self)
-        super().mouseDoubleClickEvent(event)
-
-    def contextMenuEvent(self, event):
-        message_menu(self, self.message, self.body_text()).exec(event.globalPos())
 
     def set_avatar(self, pixmap):
         if pixmap is not None and not pixmap.isNull():
@@ -2338,7 +2366,7 @@ class ImagePreviewDialog(QDialog):
         super().mouseReleaseEvent(event)
 
 
-class FavoriteMessageRow(QFrame):
+class FavoriteMessageRow(MessageActions, QFrame):
     """One message inside a favourite channel card: [badge] author · ET time, text, links.
     Trim rows get an amber bar + soft amber glass, stop-out rows a rose bar + soft red glass."""
 
@@ -2358,13 +2386,19 @@ class FavoriteMessageRow(QFrame):
         head.addWidget(self.badge, 0)
         head.addWidget(self.meta, 1)
         layout.addLayout(head)
-        self.body = _label(message.get("content") or "", wrap=True)
+        self.body = _label(readable_text(message), wrap=True)
         self.thumbs = ThumbStrip(image_items(message), theme, max_width=240)
         self.links = _label(rich=True, wrap=True)
         layout.addWidget(self.body)
         layout.addWidget(self.thumbs)
         layout.addWidget(self.links)
+        self.link_labels = (self.meta,)                      # author · time -> open in Discord
+        self.watch_children((self.badge, self.meta, self.body))
+        self.meta.setToolTip(tr("card.link_tip"))
         self.set_theme(theme)
+
+    def action_text(self) -> str:
+        return self.body.text()
 
     def set_theme(self, theme):
         self.theme = theme
@@ -2415,7 +2449,7 @@ class FavoriteMessageRow(QFrame):
         painter.end()
 
 
-class PinnedEntryBar(QFrame):
+class PinnedEntryBar(MessageActions, QFrame):
     """Highlighted current entry: accent rim + soft glow, `📌 当前开单`, full text and ET time, ×.
     A later stop-out adds a corner tag `已触发 Stop Out` (the entry itself stays pinned)."""
 
@@ -2448,7 +2482,13 @@ class PinnedEntryBar(QFrame):
         layout.addWidget(self.body)
         layout.addLayout(self.thumb_box)
         layout.addWidget(self.links)
+        self.link_labels = (self.meta,)
+        self.watch_children((self.tag, self.meta, self.status_tag, self.body))
+        self.meta.setToolTip(tr("card.link_tip"))
         self.hide()
+
+    def action_text(self) -> str:
+        return self.body.text()
 
     @property
     def stopped_out(self) -> bool:
@@ -2489,7 +2529,7 @@ class PinnedEntryBar(QFrame):
         ts = format_card_timestamps(m.get("timestamp")) if m else {"et_full": ""}
         self.meta.setText(" · ".join(x for x in (m.get("author_name"), ts["et_full"]) if x))
         self.meta.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent;")
-        self.body.setText(m.get("content") or "")
+        self.body.setText(readable_text(m))
         body_color = p["muted"] if self.stopped_out else p["text"]
         self.body.setStyleSheet(f"color: {body_color}; font-family: {UI_FONT_CSS}; font-size: 13px; font-weight: 600; background: transparent;")
         links = _attachment_links(m, QColor(a).lighter(130).name() if theme == "dark" else a)
@@ -3868,7 +3908,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         pin_changed = self.favorites.add_message(message)
         if message.get("_history_load"):
             return   # rendered once after the replay
-        self._request_names([message.get("guild_id")], [str(message.get("channel_id") or "")])
+        if self.names.learn_from_message(message):          # channel -> server, mentioned users
+            self.names.save()
+        self._request_names([message.get("guild_id")], [str(message.get("channel_id") or "")],
+                            role_guild_ids=self.role_guilds_needed([message]))
         self.render_favorites(str(message.get("channel_id") or ""))
         if pin_changed:
             self.persist_favorites()
@@ -4315,7 +4358,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if self.names.learn_from_message(data):
             self.names.save()
             self.reload_filter_options()
-        self._request_names([data.get("guild_id")], [channel_id])
+        self._request_names([data.get("guild_id")], [channel_id], role_guild_ids=self.role_guilds_needed([data]))
         card = DiscordMessageCard(card_data, parent=self.signals_container, theme=self.theme)
         if not self._rebuilding_history:      # the rebuild filters once at the end
             card.setVisible(self.card_visible(card))
@@ -4676,13 +4719,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if self.names.update_from_event(event_type, data):
             self.bridge.names_updated.emit()
 
-    def _request_names(self, guild_ids, channel_ids, users=()):
+    def _request_names(self, guild_ids, channel_ids, users=(), role_guild_ids=()):
         """One rate-limited REST lookup per unknown ID (only while connected). users are
-        (guild_id, user_id) pairs: /guilds/{g}/members/{u}, falling back to /users/{u}."""
+        (guild_id, user_id) pairs: /guilds/{g}/members/{u}, falling back to /users/{u};
+        role_guild_ids: servers whose role list is needed for <@&role> mentions."""
         token = self.config.get("token", "")
         if not token or self.dc_client is None or self._closing:
             return
-        todo = self.names.missing(guild_ids, channel_ids)
+        todo = self.names.missing(guild_ids, channel_ids, role_guild_ids)
         todo_users = self.names.missing_users(users)
         if not todo and not todo_users:
             return
@@ -4705,6 +4749,25 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         except RuntimeError:
             pass
 
+    def role_guilds_needed(self, messages) -> list:
+        """Servers to fetch roles for: messages with a <@&role> the cache cannot name."""
+        out = []
+        for message in messages:
+            text = message_text(message)
+            if not any(not self.names.role_name(r) for r in ROLE_MENTION_RE.findall(text)):
+                continue
+            guild = self.names.message_guild(message)
+            if guild and not self.names.roles_known(guild) and guild not in out:
+                out.append(guild)
+        return out
+
+    def visible_messages(self) -> list:
+        """Messages on screen: list cards + every Favorite channel's messages."""
+        messages = [card.message for card in self.signals_container.findChildren(DiscordMessageCard)]
+        for channel_id in self.favorites.ids():
+            messages += self.favorites.feed(channel_id)
+        return messages
+
     def _request_visible_names(self):
         guild_ids, channel_ids, users = [], [], []
         for watch in active_watches(self.config.get("member_watches")):
@@ -4715,7 +4778,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         for card in self.signals_container.findChildren(DiscordMessageCard):
             guild_ids.append(card.guild_id)
             channel_ids.append(card.channel_id)
-        self._request_names(list(dict.fromkeys(guild_ids)), list(dict.fromkeys(channel_ids)), users)
+        self._request_names(list(dict.fromkeys(guild_ids)), list(dict.fromkeys(channel_ids)), users,
+                            self.role_guilds_needed(self.visible_messages()))
 
     def _names_updated(self):
         if self._closing:
@@ -4723,6 +4787,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.reload_filter_options()
         for card in self.signals_container.findChildren(DiscordMessageCard):
             card.refresh_names()          # text only: no rebuild, no flicker
+        # A channel lookup may have revealed the server of a <@&role>: fetch its roles once.
+        roles = self.role_guilds_needed(self.visible_messages())
+        if roles:
+            self._request_names([], [], role_guild_ids=roles)
         self.apply_source_filter()
         self.render_favorites()
 
