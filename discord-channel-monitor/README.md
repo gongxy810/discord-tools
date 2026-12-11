@@ -63,6 +63,11 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 
 ### 7. Windows 11 liquid-glass UI & personalization
 - Native DWM acrylic blur.
+- **Dark mode = Windows 11 Acrylic** (in the style of ExplorerBlurMica): a deep, cool blue-black tint (`#10141E`, about 55% opaque) lets your blurred wallpaper glow through while text stays crisp.
+  - Every window (panel, pop-up alert, edge tab, Settings) has the same see-through dark glass with a 1px cool hairline edge; no grey fills, gradients or thick borders.
+  - Buttons and the Member / Server filters are faint glass (5% white, 11% on hover) with fine 1px edges and bright `#F1F5F9` icons.
+  - Message and ⭐ Favorite cards are quiet dark glass with 12px corners that brighten slightly under the mouse, like a selected row in File Explorer. Current entry, TRIM, STOP OUT and member colours stay, as tinted dark glass with a clear 1px border.
+- Light mode keeps its bright frosted look.
 - One-click dark / light mode, applied everywhere.
 - 6 accent colors.
 - Use your own background image and adjust its overlay.

@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import QApplication, QPushButton, QToolTip, QWidget
 
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 ICON_ICO = os.path.join(ASSETS_DIR, "app_icon.ico")
-ICON_PNG = os.path.join(ASSETS_DIR, "app_icon.png")
 ICONS_DIR = os.path.join(ASSETS_DIR, "icons")
 # Selectable app icons (cropped by tools/crop_icons.py): key -> label.
 ICON_CHOICES = {
@@ -101,15 +100,13 @@ def theme_bus() -> ThemeBus:
     return _bus
 
 PALETTE = {
+    # Dark = Windows 11 Acrylic: deep blue-black tint, flat see-through layers, hairline edges.
     "dark": {
-        "glass_top": QColor(30, 36, 52, 214), "glass_bottom": QColor(14, 17, 26, 204),
-        "rim": QColor(255, 255, 255, 41), "rim_top": QColor(255, 255, 255, 70),
-        "outline": QColor(0, 0, 0, 90),
-        "text": "#F8FAFC", "muted": "#B6C2D2", "subtle": "#8FA0B5",
-        "control": "rgba(255, 255, 255, 0.07)", "control_hover": "rgba(255, 255, 255, 0.14)",
-        "control_border": "rgba(255, 255, 255, 0.14)", "control_rim": "rgba(255, 255, 255, 0.22)",
-        "popup": "#1C2130", "dialog": "#121620", "input": "rgba(255, 255, 255, 0.06)",
-        "shadow": QColor(0, 0, 0, 150), "glyph": QColor(226, 232, 240),
+        "text": "#F1F5F9", "muted": "#CBD5E1", "subtle": "#94A3B8",
+        "control": "rgba(255, 255, 255, 0.05)", "control_hover": "rgba(255, 255, 255, 0.11)",
+        "control_border": "rgba(255, 255, 255, 0.09)", "control_rim": "rgba(255, 255, 255, 0.09)",
+        "popup": "#161B27", "dialog": "#10141E", "input": "rgba(255, 255, 255, 0.05)",
+        "shadow": QColor(0, 0, 0, 150), "glyph": QColor("#F1F5F9"),
     },
     "light": {
         "glass_top": QColor(252, 253, 255, 214), "glass_bottom": QColor(240, 244, 252, 199),
@@ -223,9 +220,20 @@ def app_icon() -> QIcon:
 
 
 # ---------------------------------------------------------------- glass painting
-# Fill opacity multiplier when the window has a live native blur behind it: the blur
-# provides the frosting, so the painted layer can be far more see-through.
-BLURRED_FILL_SCALE = {"dark": 0.62, "light": 0.58}
+# Dark mode (Windows 11 Acrylic): the compositor's tint (win_glass.TINTS, #10141E at ~0.55)
+# carries the depth and the blur; the painted layers are flat and see-through, edged by a
+# 1px cool-white hairline. No gradients, sheen or rims.
+ACRYLIC_BASE = QColor(16, 20, 30)                 # #10141E
+ACRYLIC_WINDOW_ALPHA = {True: 0.16, False: 0.94}  # over the native blur / without blur (opaque enough to read)
+ACRYLIC_HAIRLINE = QColor(255, 255, 255, 26)      # 0.10, outermost window edge
+ACRYLIC_CARD = QColor(255, 255, 255, 12)          # 0.045
+ACRYLIC_CARD_HOVER = QColor(255, 255, 255, 20)    # 0.08
+ACRYLIC_CARD_BORDER = QColor(255, 255, 255, 20)   # 0.08
+ACRYLIC_TINT_FILL = 0.14                          # coloured dark glass (member / signal colours)
+ACRYLIC_TINT_BORDER = 0.42
+
+# Light mode: fill opacity multiplier when a native blur sits behind (it supplies the frost).
+LIGHT_BLURRED_FILL_SCALE = 0.58
 
 
 def _scaled(color, k):
@@ -234,10 +242,42 @@ def _scaled(color, k):
     return c
 
 
+def _alpha(color, a: float) -> QColor:
+    c = QColor(color)
+    c.setAlphaF(max(0.0, min(1.0, a)))
+    return c
+
+
+def paint_acrylic(painter: QPainter, rect: QRectF, radius: float, surface="window", blurred=False,
+                  tint: QColor = None, hover=False):
+    """Dark Acrylic layer. surface="window": the outer glass of a window (deep base + 1px
+    hairline); "card": a sub-card (faint white veil, brighter on hover, 0.08 hairline).
+    `tint` turns a card into coloured dark glass (fill 0.14, clear border)."""
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+    if surface == "window":
+        fill, edge = _alpha(ACRYLIC_BASE, ACRYLIC_WINDOW_ALPHA[bool(blurred)]), ACRYLIC_HAIRLINE
+    elif tint is not None:
+        fill = _alpha(tint, ACRYLIC_TINT_FILL + (0.04 if hover else 0.0))
+        edge = _alpha(tint, ACRYLIC_TINT_BORDER)
+    else:
+        fill, edge = (ACRYLIC_CARD_HOVER if hover else ACRYLIC_CARD), ACRYLIC_CARD_BORDER
+    painter.fillPath(path, fill)
+    painter.setPen(QPen(edge, 1.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(rect, radius, radius)
+    painter.restore()
+
+
 def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint: QColor = None,
-                tint_strength: float = 0.0, blurred: bool = False):
-    """Layered translucent fill + specular rim (bright top / top-left, soft towards the bottom)
-    + thin outline. `blurred`: a native backdrop blur sits behind, so the fill is lighter."""
+                tint_strength: float = 0.0, blurred: bool = False, surface="window", hover=False):
+    """Glass layer for `theme`. Dark: flat Acrylic (paint_acrylic). Light: layered
+    translucent fill + specular rim + thin outline (`blurred` = native blur behind)."""
+    if theme != "light":
+        paint_acrylic(painter, rect, radius, surface, blurred, tint if tint_strength > 0 else None, hover)
+        return
     p = pal(theme)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -252,14 +292,13 @@ def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint
                           int(base.blue() * (1 - k) + t.blue() * k), base.alpha())
         top, bottom = mix(top, tint_strength), mix(bottom, tint_strength * 0.6)
     if blurred:
-        k = BLURRED_FILL_SCALE.get(theme, 0.6)
-        top, bottom = _scaled(top, k), _scaled(bottom, k)
+        top, bottom = _scaled(top, LIGHT_BLURRED_FILL_SCALE), _scaled(bottom, LIGHT_BLURRED_FILL_SCALE)
     fill.setColorAt(0.0, top)
     fill.setColorAt(1.0, bottom)
     painter.fillPath(path, QBrush(fill))
     # inner sheen on upper half
     sheen = QLinearGradient(rect.topLeft(), QPointF(rect.left(), rect.top() + min(rect.height(), 90)))
-    sheen.setColorAt(0.0, QColor(255, 255, 255, 34 if theme == "dark" else 120))
+    sheen.setColorAt(0.0, QColor(255, 255, 255, 120))
     sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
     painter.fillPath(path, QBrush(sheen))
     # outline + specular rim
@@ -278,14 +317,14 @@ def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint
     band = QPainterPath()
     band.addRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -rect.height() * 0.55), max(0.0, radius - 1.5), max(0.0, radius - 1.5))
     shine = QLinearGradient(rect.topLeft(), QPointF(rect.left(), rect.top() + 14))
-    shine.setColorAt(0.0, QColor(255, 255, 255, 46 if theme == "dark" else 150))
+    shine.setColorAt(0.0, QColor(255, 255, 255, 150))
     shine.setColorAt(1.0, QColor(255, 255, 255, 0))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QBrush(shine))
     painter.drawPath(band.intersected(path))
     # Soft glint in the top-left corner.
     glint = QRadialGradient(QPointF(rect.left() + radius * 0.9, rect.top() + radius * 0.5), max(radius * 2.2, 24))
-    glint.setColorAt(0.0, QColor(255, 255, 255, 30 if theme == "dark" else 90))
+    glint.setColorAt(0.0, QColor(255, 255, 255, 90))
     glint.setColorAt(1.0, QColor(255, 255, 255, 0))
     painter.setBrush(QBrush(glint))
     painter.drawPath(path)
@@ -340,8 +379,8 @@ class GlassIconButton(QPushButton):
             bg = QColor(accent_colors()[0])
             bg.setAlpha(70 if dark else 55)
         else:
-            bg = QColor(255, 255, 255, (34 if self._hover else 16) if dark else (245 if self._hover else 170))
-        painter.setPen(QPen(QColor(255, 255, 255, 50 if dark else 230), 1.0))
+            bg = QColor(255, 255, 255, (28 if self._hover else 13) if dark else (245 if self._hover else 170))
+        painter.setPen(QPen(QColor(255, 255, 255, 23 if dark else 230), 1.0))
         painter.setBrush(bg)
         painter.drawEllipse(r)
         glyph = QColor("#FFFFFF") if danger else (QColor(accent_colors()[1]).lighter(150 if dark else 100) if active else QColor(p["glyph"]))
