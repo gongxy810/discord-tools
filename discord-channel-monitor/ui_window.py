@@ -1,6 +1,7 @@
 import sys
 import json
 import os
+from pathlib import Path
 import re
 import threading
 import weakref
@@ -19,7 +20,7 @@ from PyQt6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QMenu, QListWidget, QListWidgetItem,
     QDoubleSpinBox
 )
-from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices, QActionGroup
+from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices, QActionGroup, QImageReader
 
 from discord_listener import DiscordGatewayClient, extract_self_user, get_default_discord_token
 from market_timer import recent_trading_days
@@ -31,7 +32,7 @@ from avatar_cache import AvatarDownloader, avatar_url
 from glass import (ACCENTS, BRAND_A, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
                    UI_FONT_CSS, EdgeTab, GlassIconButton, StatusDot, accent_colors, accent_key, app_icon,
                    app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss, icon_choice,
-                   paint_glass, pal, rgba as glass_rgba, scrollbar_qss, set_accent, set_icon_choice, theme_bus,
+                   paint_glass, pal, rgba as glass_rgba, scrollbar_qss, set_accent, set_icon_choice, style_combo_popup, theme_bus,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
@@ -956,6 +957,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         # Global tone: 8 built-ins + imported local sounds; picking one plays it once.
         self.sound_choice_combo = QComboBox()
         fill_sound_combo(self.sound_choice_combo, self.sound_library, sound["sound_choice"], follow=False)
+        style_combo_popup(self.sound_choice_combo, self.theme)
         self.sound_choice_combo.activated.connect(lambda *_: self.preview_sound())
         self.sound_manage_btn = QPushButton(tr("settings.sound_manage"))
         self.sound_manage_btn.clicked.connect(self.open_sound_library)
@@ -963,7 +965,14 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         sound_choice_row.setSpacing(6)
         sound_choice_row.addWidget(self.sound_choice_combo, 1)
         sound_choice_row.addWidget(self.sound_manage_btn)
-        self.bg_buttons += [self.sound_preview_btn, self.sound_manage_btn]
+        # 重置: every sound setting back to its default (rows follow the global tone again).
+        self.sound_reset_btn = QPushButton(tr("settings.sound_reset"))
+        self.sound_reset_btn.clicked.connect(self.reset_sound_settings)
+        sound_enable_row = QHBoxLayout()
+        sound_enable_row.setSpacing(6)
+        sound_enable_row.addWidget(self.sound_enable_check, 1)
+        sound_enable_row.addWidget(self.sound_reset_btn)
+        self.bg_buttons += [self.sound_preview_btn, self.sound_manage_btn, self.sound_reset_btn]
         self.watch_sound_combos, self.fav_sound_combos = [], []   # parallel to watch_rows / fav_rows
 
         self.row_labels = {}
@@ -971,7 +980,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                            ("channels", self.channel_ids_input), ("filter", self.filter_input),
                            ("dock", self.dock_combo), ("schedule", self.active_hours_check),
                            ("hours", hours_row), ("quiet", self.quiet_hide_toast_check),
-                           ("toast", toast_row), ("sound", self.sound_enable_check),
+                           ("toast", toast_row), ("sound", sound_enable_row),
                            ("sound_quiet", self.sound_quiet_check), ("sound_volume", volume_row),
                            ("sound_choice", sound_choice_row),
                            ("theme", self.theme_check), ("accent", self.accent_combo),
@@ -1018,7 +1027,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         watch_layout.addLayout(count_row)
 
         self.watch_rows_widget = QWidget()
-        self.watch_rows_widget.setStyleSheet("background: transparent;")
+        self.watch_rows_widget.setObjectName("WatchRows")
+        self.watch_rows_widget.setStyleSheet("QWidget#WatchRows { background: transparent; }")
         self.watch_rows_layout = QVBoxLayout(self.watch_rows_widget)
         self.watch_rows_layout.setContentsMargins(0, 0, 6, 0)
         self.watch_rows_layout.setSpacing(6)
@@ -1064,7 +1074,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         fav_count_row.addStretch()
         fav_layout.addLayout(fav_count_row)
         self.fav_rows_widget = QWidget()
-        self.fav_rows_widget.setStyleSheet("background: transparent;")
+        self.fav_rows_widget.setObjectName("FavRows")
+        self.fav_rows_widget.setStyleSheet("QWidget#FavRows { background: transparent; }")
         self.fav_rows_layout = QVBoxLayout(self.fav_rows_widget)
         self.fav_rows_layout.setContentsMargins(0, 0, 6, 0)
         self.fav_rows_layout.setSpacing(6)
@@ -1132,6 +1143,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.sound_quiet_check.setText(tr("settings.sound_quiet"))
         self.sound_preview_btn.setText(tr("settings.sound_preview"))
         self.sound_manage_btn.setText(tr("settings.sound_manage"))
+        self.sound_reset_btn.setText(tr("settings.sound_reset"))
         self.refresh_sound_combos()
         self.bg_reset_btn.setText(tr("settings.bg_reset"))
         self._update_bg_label()
@@ -1178,6 +1190,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.watch_scroll.setStyleSheet(scrollbar_qss(theme))
         self.fav_scroll.setStyleSheet(scrollbar_qss(theme))
         self.body_scroll.setStyleSheet(scrollbar_qss(theme))
+        for combo in [self.sound_choice_combo] + self.watch_sound_combos + self.fav_sound_combos:
+            style_combo_popup(combo, theme)
         self.opacity_val_lbl.setStyleSheet(f"color: {accent_colors()[0]}; font-weight: 600;")
         self.bg_image_label.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
         if win_glass.is_blurred(self):
@@ -1208,11 +1222,22 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         """试听: plays once with the dialog's current volume and global (or the given) tone."""
         return self._sound_preview.preview(self.sound_config(), choice)
 
+    def reset_sound_settings(self):
+        """重置: sound on, quiet-hours mute on, 70 %, the default tone, and every favourite /
+        member-watch row back to "Default (global)". Saved with the dialog (Cancel keeps the old)."""
+        self.sound_enable_check.setChecked(SOUND_DEFAULTS["sound_enabled"])
+        self.sound_quiet_check.setChecked(SOUND_DEFAULTS["sound_quiet_mute"])
+        self.sound_volume_slider.setValue(SOUND_DEFAULTS["sound_volume"])
+        self.sound_choice_combo.setCurrentIndex(max(0, self.sound_choice_combo.findData(SOUND_DEFAULT_CHOICE)))
+        for combo in self.watch_sound_combos + self.fav_sound_combos:
+            combo.setCurrentIndex(max(0, combo.findData(SOUND_FOLLOW_GLOBAL)))
+
     def _make_row_sound_combo(self, current):
         combo = QComboBox()
         combo.setFixedWidth(118)
         combo.setToolTip(tr("settings.row_sound_tip"))
         fill_sound_combo(combo, self.sound_library, current, follow=True)
+        style_combo_popup(combo, self.theme)
         combo.activated.connect(lambda *_, c=combo: self.preview_sound(c.currentData()))
         return combo
 
@@ -1714,7 +1739,7 @@ class ImageThumb(QLabel):
         super().__init__(parent)
         self.url, self.label, self.max_width, self.theme = url, label, max_width, theme
         self.state = "loading"
-        self.pixmap_full = QPixmap()
+        self._full_path = None          # the full-size image is decoded only for the preview
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ImageThumb.registry.setdefault(url, weakref.WeakSet()).add(self)
@@ -1740,15 +1765,51 @@ class ImageThumb(QLabel):
     def label_text(self) -> str:
         return self.label or tr("img.default")
 
+    @property
+    def pixmap_full(self) -> QPixmap:
+        return QPixmap(str(self._full_path)) if self._full_path else QPixmap()
+
+    def _decode_thumbnail(self, path) -> QPixmap:
+        """Decode straight at thumbnail size (much faster than decoding the full image and
+        scaling it down); falls back to a full decode for formats the reader cannot scale."""
+        thumb_file = Path(path).parent / "thumbs" / f"{Path(path).stem}_{self.max_width}x{self.MAX_H}.png"
+        if thumb_file.is_file():                       # decoded before: a few KB, instant
+            cached = QPixmap(str(thumb_file))
+            if not cached.isNull():
+                return cached
+        pixmap = self._decode_scaled(path)
+        if not pixmap.isNull():
+            try:
+                thumb_file.parent.mkdir(parents=True, exist_ok=True)
+                pixmap.save(str(thumb_file), "PNG")
+            except OSError:
+                pass
+        return pixmap
+
+    def _decode_scaled(self, path) -> QPixmap:
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+        size = reader.size()
+        if size.isValid() and size.width() > 0 and size.height() > 0:
+            ratio = min(1.0, self.max_width / size.width(), self.MAX_H / size.height())
+            target = QSize(max(1, round(size.width() * ratio)), max(1, round(size.height() * ratio)))
+            reader.setScaledSize(target)
+            image = reader.read()
+            if not image.isNull():
+                return QPixmap.fromImage(image)
+        pixmap = QPixmap(str(path))
+        if pixmap.isNull():
+            return pixmap
+        return pixmap.scaled(self.max_width, self.MAX_H, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+
     def refresh(self, failed=False):
         self.setToolTip(f"{self.label_text}\n{tr('img.click')}")
         path = ImageThumb.cache.path(self.url) if ImageThumb.cache is not None else None
-        pixmap = QPixmap(str(path)) if path else QPixmap()
-        if not pixmap.isNull():
+        scaled = self._decode_thumbnail(path) if path else QPixmap()
+        if not scaled.isNull():
             self.state = "ready"
-            self.pixmap_full = pixmap
-            scaled = pixmap.scaled(self.max_width, self.MAX_H, Qt.AspectRatioMode.KeepAspectRatio,
-                                   Qt.TransformationMode.SmoothTransformation)
+            self._full_path = path
             rounded = QPixmap(scaled.size())
             rounded.fill(Qt.GlobalColor.transparent)
             painter = QPainter(rounded)
@@ -1821,7 +1882,8 @@ class ThumbStrip(QWidget):
             grid.addWidget(thumb, i // 2, i % 2, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             self.thumbs.append(thumb)
         grid.setColumnStretch(2, 1)
-        self.setVisible(bool(items))
+        if not items:
+            self.hide()       # hide only: showing a parentless widget creates a native window
 
     def set_theme(self, theme):
         for thumb in self.thumbs:
@@ -2681,7 +2743,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     Discord 多频道监听主窗口浮窗
     """
     KEEP_MESSAGES = 500
-    def __init__(self):
+    def __init__(self, defer_start=False):
         super().__init__()
         self.config = load_config()
         set_language(self.config.get("language"))     # before any label is created
@@ -2716,6 +2778,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._generation = 0
         self._sync_id = 0
         self._loading_history = False
+        self._rebuilding_history = False
         self._history_ok = False
         self._monitoring_halted = False
         self._history_guard = {"reason": ""}
@@ -2774,7 +2837,16 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         # 启动贴边状态与监控服务：启动时先完整展示 4 秒让用户看到监控就绪，随后若鼠标未在面板内再自动收起
         if not self._pinned:
             QTimer.singleShot(4000, self._collapse_if_outside)
-        self.start_monitoring()
+        if defer_start:
+            # First screen first: history cards, Gateway and name lookups start right after
+            # the window is shown (next event-loop turn), so the window pops up at once.
+            QTimer.singleShot(0, self._deferred_start)
+        else:
+            self.start_monitoring()
+
+    def _deferred_start(self):
+        if not self._closing:
+            self.start_monitoring()
 
     def init_ui(self):
         # Not a Tool window: it gets a taskbar button, can be minimized/restored,
@@ -3676,7 +3748,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         card = DiscordMessageCard(card_data, parent=self.signals_container, theme=self.theme)
         self.signals_layout.insertWidget(0, card)
         card.show()
-        self.apply_source_filter()
+        if not self._rebuilding_history:      # the rebuild filters once at the end
+            self.apply_source_filter()
         if not is_history:
             self.mark_unread(data)
             self.show_toast_popup(custom_message_toast(card_data, self.names), self._et_time(data))
@@ -3727,6 +3800,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def _rebuild_history(self):
         self.seen_message_ids.clear()
         self.signals_container.setUpdatesEnabled(False)
+        self._rebuilding_history = True
         try:
             for i in reversed(range(self.signals_layout.count())):
                 item = self.signals_layout.itemAt(i)
@@ -3750,8 +3824,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
             for message in messages:
                 self.handle_incoming_signal(dict(message, _history_load=True))
-            self.apply_source_filter()
         finally:
+            self._rebuilding_history = False
+            self.apply_source_filter()
             self.signals_container.setUpdatesEnabled(True)
         self.render_favorites()
         self.persist_favorites()
@@ -4155,7 +4230,7 @@ def main():
     server.listen(IPC_SERVER_NAME)
     app.aboutToQuit.connect(lambda: server.removeServer(IPC_SERVER_NAME))
 
-    window = DiscordChannelMonitorWindow()
+    window = DiscordChannelMonitorWindow(defer_start=True)
     window.show()
     # Keep the desktop / project shortcuts on the chosen icon (existing shortcuts only).
     update_shortcut_icons_async(current_icon_ico())

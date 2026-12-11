@@ -564,7 +564,24 @@ def combo_qss(theme):
         QComboBox QAbstractItemView {{ background: {p['popup']}; color: {p['text']}; border: 1px solid {p['control_border']};
                      border-radius: 10px; padding: 4px; outline: none;
                      selection-background-color: {accent_colors()[0]}; selection-color: #FFFFFF; }}
+        QComboBox QAbstractItemView::item {{ background: transparent; color: {p['text']}; min-height: 22px;
+                     padding: 2px 8px; border-radius: 6px; }}
+        QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected {{
+                     background: {accent_colors()[0]}; color: #FFFFFF; }}
     """
+
+
+def style_combo_popup(combo, theme):
+    """Glass drop-down for one combo: the same look as every other combo, set on the combo
+    itself (so no ancestor style such as `background: transparent` leaks into the popup) and
+    an opaque popup container in the theme's popup colour."""
+    p = pal(theme)
+    combo.setStyleSheet(combo_qss(theme))
+    view = combo.view()
+    view.setStyleSheet(f"background: {p['popup']}; color: {p['text']};")
+    container = view.parentWidget()
+    if container is not None:
+        container.setStyleSheet(f"background: {p['popup']}; border: none;")
 
 
 def capsule_button_qss(theme, primary=False):
