@@ -16,9 +16,9 @@ class TestWindowSizeConfig(unittest.TestCase):
     def test_new_keys_win_and_legacy_keys_migrate(self):
         self.assertEqual(ui.window_size_from_config({"window_width": 640, "window_height": 900,
                                                      "width": 380, "height": 620}), (640, 900))
-        self.assertEqual(ui.window_size_from_config({"width": 420, "height": 700}), (420, 700))
+        self.assertEqual(ui.window_size_from_config({"width": 460, "height": 700}), (460, 700))
         self.assertEqual(ui.window_size_from_config({}), ui.DEFAULT_WINDOW_SIZE)
-        self.assertTrue(380 <= ui.DEFAULT_WINDOW_SIZE[0] <= 420)
+        self.assertTrue(ui.MIN_WINDOW_WIDTH <= ui.DEFAULT_WINDOW_SIZE[0] <= 460)
 
     def test_clamped_to_minimum_and_no_maximum(self):
         self.assertEqual(ui.window_size_from_config({"window_width": 100, "window_height": 50}),

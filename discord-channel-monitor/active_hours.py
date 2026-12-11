@@ -3,6 +3,8 @@ whether the separate new-message pop-up is shown and what the status bar says.""
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
+from i18n import tr
+
 ET = ZoneInfo("America/New_York")
 DEFAULT_START = "08:00"
 DEFAULT_END = "17:00"
@@ -39,16 +41,20 @@ def toasts_allowed(config: dict, now=None) -> bool:
     return not config.get("quiet_hide_toast", True)
 
 
+def status_key(config: dict, now=None) -> str:
+    return "status.listening" if is_active(config, now) else "status.quiet"
+
+
 def status_label(config: dict, now=None) -> str:
-    return "监听中" if is_active(config, now) else "静默监听"
+    return tr(status_key(config, now))
 
 
 def schedule_text(config: dict, now=None) -> str:
     now = (now or datetime.now(ET)).astimezone(ET)
-    clock = f"美东 {now.strftime('%H:%M')} {now.strftime('%Z')}"
+    clock = tr("schedule.clock", time=now.strftime('%H:%M'), zone=now.strftime('%Z'))
     if not config.get("active_hours_enabled", True):
-        return f"全天活跃 | {clock}"
+        return tr("schedule.all_day", clock=clock)
     start = parse_hhmm(config.get("active_start"), DEFAULT_START).strftime("%H:%M")
     end = parse_hhmm(config.get("active_end"), DEFAULT_END).strftime("%H:%M")
-    phase = "活跃时段" if is_active(config, now) else "休眠时段"
+    phase = tr("schedule.active") if is_active(config, now) else tr("schedule.quiet")
     return f"{phase} {start}–{end} ET | {clock}"

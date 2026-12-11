@@ -236,12 +236,12 @@ class TestUnreadCount(unittest.TestCase):
         self.assertNotEqual(w.windowIcon().cacheKey(), before)
         glass.set_icon_choice(glass.DEFAULT_ICON)
 
-    def test_header_title_still_fits_with_seven_buttons(self):
+    def test_header_title_still_fits_with_eight_buttons(self):
         w = self.window
         w.resize(ui.MIN_WINDOW_WIDTH, ui.MIN_WINDOW_HEIGHT)
         w.show()
         self.app.processEvents()
-        self.assertEqual(len(w.header_buttons), 7)
+        self.assertEqual(len(w.header_buttons), 8)
         self.assertEqual(w.title_lbl.elided_text(), "Discord Monitor")
         self.assertGreaterEqual(w.header_buttons[0].geometry().left(), w.title_lbl.geometry().right())
 
