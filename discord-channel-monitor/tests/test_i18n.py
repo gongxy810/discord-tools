@@ -135,8 +135,9 @@ class TestLanguageSwitch(WindowCase):
         self.assertEqual(i18n.language(), "zh")
         self.assertEqual(w.lang_btn.text(), "中")
         self.assertIs(w.header_buttons[0], w.lang_btn)
-        self.assertEqual(w.header_buttons[1], w.theme_btn)
-        self.assertEqual(w.lang_btn.width(), 24)
+        self.assertIs(w.header_buttons[1], w.sound_btn)          # 中 | 🔊 | ☀
+        self.assertIs(w.header_buttons[2], w.theme_btn)
+        self.assertEqual(w.lang_btn.width(), ui.HEADER_BUTTON_SIZE)
 
     def test_menu_lists_three_languages_with_current_checked(self):
         w = self.make_window(language="en")
