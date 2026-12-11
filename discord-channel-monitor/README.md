@@ -66,7 +66,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
   - **Mute** plays nothing for that row, not even the global tone.
   - **Defaults:** Favorite channels ring with the global tone; server + member watches are **muted**. A member row saved by an older version without its own tone counts as muted; pick **Default (global)** to hear it again.
   - If a message hits both a Favorite channel and a member watch, the Favorite row decides. A muted member watch never silences a Favorite channel.
-  - Each section has its own **Mute All** and **Reset** buttons. In server + member watches, Reset sets every row to Mute; in Favorite channels, Reset sets every row to Default (global). The buttons only change the dialog; **Save** applies them.
+  - Each section has its own **Mute All** and **Reset** buttons, right-aligned on the same line as **Number of watches** / **Number of favorites** (both sections are laid out identically). In server + member watches, Reset sets every row to Mute; in Favorite channels, Reset sets every row to Default (global). The buttons only change the dialog; **Save** applies them.
 - **Global settings**: on/off switch, quiet-hours mute (on by default), volume (70% by default) with **Preview**, and the global default tone (picking one plays it once). **Reset** puts all of it back to the defaults and sets Favorite rows to **Default (global)** and member rows to **Mute**.
 - **One-click mute**: the speaker button in the top bar (next to the language button) mutes or unmutes all alert sounds at once; it stays in sync with the switch in Settings.
 - History loaded at startup never rings, and a 1.5-second cooldown makes a burst of messages ring once.

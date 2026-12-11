@@ -108,5 +108,90 @@ class TestSectionButtons(WindowCase):
             self.assertLessEqual(right, viewport)
 
 
+class TestCountRowLayout(WindowCase):
+    """Mute All / Reset share the "Number of …" line, and both sections line up exactly."""
+
+    def geometry(self, widget, body):
+        top_left = widget.mapTo(body, widget.rect().topLeft())
+        return top_left.x(), top_left.y(), widget.width(), widget.height()
+
+    def test_same_line_and_identical_in_both_sections(self):
+        import i18n
+        import ui_window as ui
+        w = self.make_window(**WATCH_CFG)
+        dlg = self.dialog(w)
+        dlg.resize(*ui.SETTINGS_MIN_SIZE)
+        dlg.show()
+        self.addCleanup(dlg.close)
+        self.addCleanup(i18n.set_language, "zh")
+        body = dlg.body_scroll.widget()
+        sections = ((dlg.watch_count_row, dlg.watch_count_label, dlg.watch_count_spin, dlg.watch_mute_all_btn, dlg.watch_reset_btn),
+                    (dlg.fav_count_row, dlg.fav_count_label, dlg.fav_count_spin, dlg.fav_mute_all_btn, dlg.fav_reset_btn))
+        for code in ("zh", "en", "fr"):
+            w.set_ui_language(code)
+            for _ in range(3):
+                self.app.processEvents()
+            viewport = dlg.body_scroll.viewport().width()
+            lines = []
+            for row, label, spin, mute, reset in sections:
+                for widget in (label, spin, mute, reset):                    # one line, one container
+                    self.assertGreaterEqual(row.indexOf(widget), 0, (code, widget))
+                for widget in (label, mute, reset):                          # not squeezed (spin: fixed 72 px)
+                    self.assertLessEqual(widget.sizeHint().width(), widget.width() + 1, (code, widget))
+                centres = {round(self.geometry(x, body)[1] + x.height() / 2) for x in (label, spin, mute, reset)}
+                self.assertLessEqual(max(centres) - min(centres), 1, (code, centres))   # vertically centred
+                gx, _, gw, _ = self.geometry(reset, body)
+                if code == "zh":
+                    # The test platform draws every glyph as a 12 px box: realistic for CJK, about
+                    # twice the real Segoe UI width for Latin text, so "fits in 600 px" is only
+                    # meaningful in zh here (en / fr fit with real fonts: ~375 / ~435 px lines).
+                    self.assertLessEqual(gx + gw, viewport, code)                    # never clipped
+                mx, _, mw, _ = self.geometry(mute, body)
+                self.assertLess(mx + mw, gx)                                          # Mute All left of Reset
+                self.assertLess(self.geometry(spin, body)[0] + spin.width(), mx)     # buttons after the spin box
+                lines.append({"label_x": self.geometry(label, body)[0], "mute": self.geometry(mute, body)[::2],
+                              "reset": self.geometry(reset, body)[::2], "sizes": (mute.size(), reset.size()),
+                              "height": row.geometry().height()})
+            watch, fav = lines
+            self.assertEqual(watch["label_x"], fav["label_x"], code)
+            self.assertEqual(watch["reset"], fav["reset"], code)                      # same right edge
+            self.assertEqual(watch["sizes"], fav["sizes"], code)
+            self.assertEqual(watch["height"], fav["height"], code)
+            self.assertEqual(watch["mute"], fav["mute"], code)
+            # the buttons end where the tone drop-downs do (rows share the same right margin)
+            combo = dlg.watch_sound_combos[0]
+            combo_right = self.geometry(combo, body)[0] + combo.width()
+            self.assertLessEqual(abs((watch["reset"][0] + watch["reset"][1]) - combo_right),
+                                 dlg.watch_scroll.verticalScrollBar().width() if dlg.watch_scroll.verticalScrollBar().isVisible() else 1)
+
+
+class TestWrapCheckBox(WindowCase):
+    def test_long_text_wraps_instead_of_widening_the_dialog(self):
+        import ui_window as ui
+        w = self.make_window(**WATCH_CFG)
+        dlg = self.dialog(w)
+        body = dlg.body_scroll.widget()
+        before = body.minimumSizeHint().width()
+        dlg.quiet_hide_toast_check.setText("very long label " * 40)
+        self.app.processEvents()
+        self.assertEqual(body.minimumSizeHint().width(), before)
+        box = dlg.quiet_hide_toast_check
+        self.assertIsInstance(box, ui.WrapCheckBox)
+        self.assertGreater(box.heightForWidth(300), box.heightForWidth(3000))     # wraps onto more lines
+        self.assertTrue(box.text().startswith("very long label"))
+        enabled_box = dlg.sound_quiet_check                                        # (quiet: disabled here)
+        checked = enabled_box.isChecked()
+        enabled_box.click()                                                        # still a real checkbox
+        self.assertNotEqual(enabled_box.isChecked(), checked)
+
+    def test_all_settings_checkboxes_wrap(self):
+        import ui_window as ui
+        w = self.make_window(**WATCH_CFG)
+        dlg = self.dialog(w)
+        boxes = dlg.findChildren(ui.QCheckBox)
+        self.assertTrue(boxes)
+        self.assertTrue(all(isinstance(b, ui.WrapCheckBox) for b in boxes))
+
+
 if __name__ == "__main__":
     unittest.main()
