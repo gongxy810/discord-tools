@@ -15,7 +15,7 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea, QFrame, QPushButton, QLineEdit, QDialog,
-    QFormLayout, QGraphicsDropShadowEffect, QSlider, QCheckBox,
+    QFormLayout, QGraphicsDropShadowEffect, QStyle, QSlider, QCheckBox,
     QSizeGrip, QSizePolicy, QComboBox, QSpinBox, QTimeEdit, QFileDialog, QGridLayout,
     QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QMenu, QListWidget, QListWidgetItem,
     QDoubleSpinBox
@@ -466,6 +466,53 @@ def shrinkable(label: QLabel) -> QLabel:
     return label
 
 
+class WrapCheckBox(QCheckBox):
+    """A QCheckBox whose text word-wraps (long en / fr labels never widen the dialog).
+    Same API as QCheckBox (toggled, setChecked, text / setText); clicking the text toggles."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__("", parent)
+        style = self.style()
+        self._indent = (style.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth)
+                        + style.pixelMetric(QStyle.PixelMetric.PM_CheckBoxLabelSpacing) + 2)
+        self._label = QLabel(text, self)
+        self._label.setWordWrap(True)
+        self._label.setTextFormat(Qt.TextFormat.PlainText)
+        self._label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(self._indent, 0, 0, 0)
+        layout.addWidget(self._label)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def text(self):
+        return self._label.text()
+
+    def setText(self, text):
+        self._label.setText(text)
+        self.updateGeometry()
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def _indicator_height(self):
+        return self.style().pixelMetric(QStyle.PixelMetric.PM_IndicatorHeight) + 4
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return max(self._indicator_height(), self._label.heightForWidth(max(1, width - self._indent)))
+
+    def sizeHint(self):
+        hint = self._label.sizeHint()
+        return QSize(self._indent + hint.width(), max(self._indicator_height(), hint.height()))
+
+    def minimumSizeHint(self):
+        return QSize(self._indent + 80, self._indicator_height())
+
+
 class ElidedLabel(QLabel):
     """Single-line label that takes the free width (Expanding, stretch 1), keeps at least
     `min_chars` characters visible, and only elides with "…" when space really runs out."""
@@ -846,7 +893,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.filter_input.setPlaceholderText(tr("settings.filter_ph"))
 
         # Active / quiet hours (ET). The connection is never dropped; quiet hours only mute pop-ups.
-        self.active_hours_check = QCheckBox(tr("settings.hours_check"))
+        self.active_hours_check = WrapCheckBox(tr("settings.hours_check"))
         self.active_hours_check.setChecked(bool(self.config.get("active_hours_enabled", True)))
         self.active_start_edit = QTimeEdit()
         self.active_end_edit = QTimeEdit()
@@ -856,7 +903,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             edit.setDisplayFormat("HH:mm")
             edit.setTime(QTime(t.hour, t.minute))
             edit.setFixedWidth(84)
-        self.quiet_hide_toast_check = QCheckBox(tr("settings.quiet_check"))
+        self.quiet_hide_toast_check = WrapCheckBox(tr("settings.quiet_check"))
         self.quiet_hide_toast_check.setChecked(bool(self.config.get("quiet_hide_toast", True)))
 
         # Pop-up stay time: presets, "一直常驻", or a custom number of minutes.
@@ -939,7 +986,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.active_hours_check.toggled.connect(_sync_hours_enabled)
         _sync_hours_enabled(self.active_hours_check.isChecked())
 
-        self.theme_check = QCheckBox(tr("settings.dark_check"))
+        self.theme_check = WrapCheckBox(tr("settings.dark_check"))
         self.theme_check.setChecked(self.config.get("theme", "dark") == "dark")
         self.theme_check.toggled.connect(lambda on: self.restyle("dark" if on else "light"))
 
@@ -988,9 +1035,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         overlay_row.addWidget(self.bg_overlay_slider)
         overlay_row.addWidget(self.bg_overlay_lbl)
 
-        self.remember_geometry_check = QCheckBox(tr("settings.remember_geometry"))
+        self.remember_geometry_check = WrapCheckBox(tr("settings.remember_geometry"))
         self.remember_geometry_check.setChecked(bool(self.config.get("remember_window_geometry", True)))
-        self.auto_hide_check = QCheckBox(tr("settings.auto_hide"))
+        self.auto_hide_check = WrapCheckBox(tr("settings.auto_hide"))
         self.auto_hide_check.setChecked(bool(self.config.get("auto_hide", False)))
 
         current_op = int(self.config.get("opacity", 0.92) * 100)
@@ -1022,9 +1069,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
 
         # 声音提醒: switch, quiet-hours mute, volume + 试听, tone file (default / custom .wav)
         sound = sound_settings(self.config)
-        self.sound_enable_check = QCheckBox(tr("settings.sound_enable"))
+        self.sound_enable_check = WrapCheckBox(tr("settings.sound_enable"))
         self.sound_enable_check.setChecked(sound["sound_enabled"])
-        self.sound_quiet_check = QCheckBox(tr("settings.sound_quiet"))
+        self.sound_quiet_check = WrapCheckBox(tr("settings.sound_quiet"))
         self.sound_quiet_check.setChecked(sound["sound_quiet_mute"])
         self.sound_volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.sound_volume_slider.setRange(0, 100)
@@ -1103,29 +1150,22 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         watch_title.setWordWrap(True)
         watch_title.setStyleSheet("font-weight: 600;")
         watch_layout.addWidget(watch_title)
-        count_row = QHBoxLayout()
         self.watch_count_label = QLabel(tr("settings.watch_count"))
-        count_row.addWidget(self.watch_count_label)
         self.watch_count_spin = QSpinBox()
         self.watch_count_spin.setRange(1, MAX_SLOT_COUNT)
         initial_watches = normalize_watches(self.config.get("member_watches"), 1)
         slots = int(self.config.get("watch_slots") or DEFAULT_SLOT_COUNT)
         self.watch_count_spin.setValue(max(1, min(MAX_SLOT_COUNT, slots)))
-        self.watch_count_spin.setFixedWidth(72)
-        count_row.addWidget(self.watch_count_spin)
-        count_row.addStretch()
-        watch_layout.addLayout(count_row)
-        watch_sound_row = QHBoxLayout()            # own row: fits the narrowest dialog
-        watch_sound_row.addStretch()
-        self.watch_mute_all_btn, self.watch_reset_btn = self._row_sound_buttons(
-            watch_sound_row, lambda: self.watch_sound_combos, WATCH_DEFAULT_SOUND, "settings.watch_reset_tip")
-        watch_layout.addLayout(watch_sound_row)
+        self.watch_count_row, self.watch_mute_all_btn, self.watch_reset_btn = self._section_count_row(
+            self.watch_count_label, self.watch_count_spin, lambda: self.watch_sound_combos,
+            WATCH_DEFAULT_SOUND, "settings.watch_reset_tip")
+        watch_layout.addLayout(self.watch_count_row)
 
         self.watch_rows_widget = QWidget()
         self.watch_rows_widget.setObjectName("WatchRows")
         self.watch_rows_widget.setStyleSheet("QWidget#WatchRows { background: transparent; }")
         self.watch_rows_layout = QVBoxLayout(self.watch_rows_widget)
-        self.watch_rows_layout.setContentsMargins(0, 0, 6, 0)
+        self.watch_rows_layout.setContentsMargins(0, 0, self.ROWS_RIGHT_MARGIN, 0)
         self.watch_rows_layout.setSpacing(6)
         self.watch_rows_layout.addStretch()
         self.watch_scroll = QScrollArea()
@@ -1155,29 +1195,22 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         fav_title.setWordWrap(True)
         fav_title.setStyleSheet("font-weight: 600;")
         fav_layout.addWidget(fav_title)
-        fav_count_row = QHBoxLayout()
         self.fav_count_label = QLabel(tr("settings.fav_count"))
-        fav_count_row.addWidget(self.fav_count_label)
         self._initial_favorites = normalize_favorites(self.config.get("favorite_channels"),
                                                       self.config.get("alert_channel_ids", ""))
         self.fav_count_spin = QSpinBox()
         self.fav_count_spin.setRange(1, MAX_FAVORITE_SLOTS)
         fav_slots = int(self.config.get("favorite_slots") or DEFAULT_FAVORITE_SLOTS)
         self.fav_count_spin.setValue(max(1, min(MAX_FAVORITE_SLOTS, max(fav_slots, len(self._initial_favorites)))))
-        self.fav_count_spin.setFixedWidth(72)
-        fav_count_row.addWidget(self.fav_count_spin)
-        fav_count_row.addStretch()
-        fav_layout.addLayout(fav_count_row)
-        fav_sound_row = QHBoxLayout()            # own row: fits the narrowest dialog
-        fav_sound_row.addStretch()
-        self.fav_mute_all_btn, self.fav_reset_btn = self._row_sound_buttons(
-            fav_sound_row, lambda: self.fav_sound_combos, FAVORITE_DEFAULT_SOUND, "settings.fav_reset_tip")
-        fav_layout.addLayout(fav_sound_row)
+        self.fav_count_row, self.fav_mute_all_btn, self.fav_reset_btn = self._section_count_row(
+            self.fav_count_label, self.fav_count_spin, lambda: self.fav_sound_combos,
+            FAVORITE_DEFAULT_SOUND, "settings.fav_reset_tip")
+        fav_layout.addLayout(self.fav_count_row)
         self.fav_rows_widget = QWidget()
         self.fav_rows_widget.setObjectName("FavRows")
         self.fav_rows_widget.setStyleSheet("QWidget#FavRows { background: transparent; }")
         self.fav_rows_layout = QVBoxLayout(self.fav_rows_widget)
-        self.fav_rows_layout.setContentsMargins(0, 0, 6, 0)
+        self.fav_rows_layout.setContentsMargins(0, 0, self.ROWS_RIGHT_MARGIN, 0)
         self.fav_rows_layout.setSpacing(6)
         self.fav_rows_layout.addStretch()
         self.fav_scroll = QScrollArea()
@@ -1348,6 +1381,22 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.set_row_sounds(self.watch_sound_combos, WATCH_DEFAULT_SOUND)
         self.set_row_sounds(self.fav_sound_combos, FAVORITE_DEFAULT_SOUND)
 
+    ROWS_RIGHT_MARGIN = 6       # the row lists' right margin: the buttons end where the tone drop-downs do
+
+    def _section_count_row(self, label, spin, combos, default, reset_tip):
+        """One line shared by both sections: "Number of …:" + spin box on the left,
+        「全部静音」 + 「重置」 on the right, vertically centred. Same structure, sizes and
+        margins for the watch and the Favorite section, so both lines align exactly."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, self.ROWS_RIGHT_MARGIN, 0)
+        row.setSpacing(6)
+        spin.setFixedWidth(72)
+        row.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(spin, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addStretch(1)
+        mute, reset = self._row_sound_buttons(row, combos, default, reset_tip)
+        return row, mute, reset
+
     def _row_sound_buttons(self, row, combos, default, reset_tip):
         """「全部静音」 + 「重置」 for one section's tone drop-downs. They only change the
         dialog's controls; Save persists them (Cancel keeps the old values)."""
@@ -1357,7 +1406,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             button = QPushButton(tr(text))
             button.setToolTip(tr(tip))
             button.clicked.connect(lambda *_, v=value: self.set_row_sounds(combos(), v))
-            row.addWidget(button)
+            row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
             buttons.append(button)
         self.bg_buttons += buttons
         return buttons
