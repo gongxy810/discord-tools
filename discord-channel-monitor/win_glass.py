@@ -30,8 +30,9 @@ DWMWCP_ROUND = 2
 NATIVE_RADIUS = 8.0          # Windows 11 rounded-corner radius (logical px)
 PROPERTY = "liquidGlassBlur"
 # Tint the compositor puts under the blur (A, R, G, B); the Qt paint layer adds the glass on top.
-# The dark tint must be strong: over a white desktop a faint tint made dark surfaces read as light.
-TINTS = {"dark": (0xB0, 12, 15, 24), "light": (0x70, 245, 248, 255)}
+# Dark = Windows 11 Acrylic: deep cool blue-black #10141E at ~0.55, so the blurred wallpaper
+# shows through; the painted layer (glass.paint_acrylic) adds ~0.16 more for legible text.
+TINTS = {"dark": (0x8C, 16, 20, 30), "light": (0x70, 245, 248, 255)}
 
 
 class _AccentPolicy(ctypes.Structure):

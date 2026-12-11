@@ -25,20 +25,20 @@ from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPaint
 from discord_listener import DiscordGatewayClient, extract_self_user, get_default_discord_token
 from market_timer import recent_trading_days
 from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
-from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_key, status_label, toasts_allowed
+from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_key, toasts_allowed
 from member_watch import DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
 from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
 from avatar_cache import AvatarDownloader, avatar_url
-from glass import (ACCENTS, BRAND_A, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
+from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
                    UI_FONT_CSS, EdgeTab, GlassIconButton, StatusDot, accent_colors, accent_key, app_icon,
-                   app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss, icon_choice,
+                   app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss,
+                   ACRYLIC_BASE, ACRYLIC_CARD, ACRYLIC_TINT_BORDER, ACRYLIC_TINT_FILL,
                    paint_glass, pal, rgba as glass_rgba, scrollbar_qss, set_accent, set_icon_choice, style_combo_popup, theme_bus,
                    apply_tooltip_theme,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
-from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, EXTENSIONS as SOUND_EXTENSIONS,
-                            MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
+from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
                             SoundImportError, SoundLibrary, parse_start)
 from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
                             FOLLOW_GLOBAL as SOUND_FOLLOW_GLOBAL, SoundNotifier, sound_settings)
@@ -495,10 +495,6 @@ class ElidedLabel(QLabel):
                                   self.isEnabled(), self.elided_text(), self.foregroundRole())
         painter.end()
 
-
-def _rgba(hex_color: str, alpha: float) -> str:
-    c = QColor(hex_color)
-    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
 
 
 class Bridge(QObject):
@@ -1523,32 +1519,44 @@ class GlassBackgroundCard(QFrame):
             x = (self.width() - scaled.width()) // 2
             y = (self.height() - scaled.height()) // 2
             painter.drawPixmap(x, y, scaled)
-            veil = QColor(10, 13, 22) if self.theme == "dark" else QColor(248, 250, 255)
+            veil = QColor(ACRYLIC_BASE) if self.theme == "dark" else QColor(248, 250, 255)
             veil.setAlphaF(self.overlay / 100.0)
             painter.fillPath(path, veil)
             painter.restore()
         paint_glass(painter, rect, radius, self.theme,
                     blurred=win_glass.is_blurred(self) or not self.background.isNull())
-        glow = QColor(accent_colors()[0])
-        glow.setAlpha(70 if self.theme == "dark" else 60)
-        painter.setPen(QPen(glow, 1.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
+        if self.theme == "light":          # dark Acrylic keeps only its 1px cool hairline
+            glow = QColor(accent_colors()[0])
+            glow.setAlpha(60)
+            painter.setPen(QPen(glow, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
         painter.end()
 
 
 class GlassFrame(QFrame):
     """Rounded glass sub-card with optional colour tint and a glowing left light bar."""
-    def __init__(self, parent=None, theme="dark", accent=None, radius=14.0, bar=True, fills_window=False):
+    def __init__(self, parent=None, theme="dark", accent=None, radius=12.0, bar=True, fills_window=False):
         super().__init__(parent)
         self.setObjectName("GlassFrame")
         self.theme, self.accent, self.radius, self.bar = theme, accent, radius, bar
         self.fills_window = fills_window   # outer shape of its window -> follow native corners
+        self.hovered = False               # dark cards brighten slightly under the mouse
         self.setStyleSheet("QFrame#GlassFrame { background: transparent; border: none; }")
 
     def set_accent(self, accent):
         self.accent = accent
         self.update()
+
+    def enterEvent(self, event):
+        self.hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hovered = False
+        self.update()
+        super().leaveEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -1556,15 +1564,18 @@ class GlassFrame(QFrame):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         accent = QColor(self.accent) if self.accent else None
         radius = win_glass.outer_radius(self, self.radius) if self.fills_window else self.radius
+        light = self.theme == "light"
         paint_glass(painter, rect, radius, self.theme, tint=accent,
-                    tint_strength=(0.16 if self.theme == "dark" else 0.10) if accent else 0.0,
-                    blurred=win_glass.is_blurred(self))
+                    tint_strength=(0.10 if light else 1.0) if accent else 0.0,
+                    blurred=win_glass.is_blurred(self),
+                    surface="window" if self.fills_window else "card", hover=self.hovered)
         if accent is not None:
-            ring = QColor(accent)
-            ring.setAlpha(80 if self.theme == "dark" else 70)
-            painter.setPen(QPen(ring, 1.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect, radius, radius)
+            if light:                      # dark: the tinted Acrylic card already has its border
+                ring = QColor(accent)
+                ring.setAlpha(70)
+                painter.setPen(QPen(ring, 1.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(rect, radius, radius)
             if self.bar:
                 bar = QRectF(rect.left() + 5, rect.top() + 10, 3.0, max(8.0, rect.height() - 20))
                 painter.setPen(Qt.PenStyle.NoPen)
@@ -1587,7 +1598,7 @@ class DiscordMessageCard(GlassFrame):
             self.guild_icon_label.setPixmap(pixmap)
 
     def __init__(self, message: dict, parent=None, theme="dark"):
-        super().__init__(parent, theme=theme, radius=15.0)
+        super().__init__(parent, theme=theme, radius=12.0)
         self.message = dict(message)
         self.source = self.message.get("_source", "CUSTOM")
         self.accent = self.message.get("_accent") or "#38BDF8"
@@ -2129,12 +2140,12 @@ class FavoriteMessageRow(QFrame):
         style = SIGNAL_STYLES.get(self.kind)
         if style:
             fill = QColor(style["color"])
-            fill.setAlpha(40 if dark else 34)
+            fill.setAlphaF(ACRYLIC_TINT_FILL if dark else 34 / 255)
             rim = QColor(style["color"])
-            rim.setAlpha(110 if dark else 120)
+            rim.setAlphaF(ACRYLIC_TINT_BORDER if dark else 120 / 255)
             painter.setPen(QPen(rim, 1.0))
         else:
-            fill = QColor(255, 255, 255, 18) if dark else QColor(15, 23, 42, 14)
+            fill = QColor(ACRYLIC_CARD) if dark else QColor(15, 23, 42, 14)
             painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
         painter.drawRoundedRect(rect, 9, 9)
@@ -2234,14 +2245,18 @@ class PinnedEntryBar(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         a = QColor(accent_colors()[0])
+        dark = self.theme == "dark"
         glow = QColor(a)
-        glow.setAlpha((22 if self.stopped_out else 46) if self.theme == "dark" else (16 if self.stopped_out else 30))
+        if dark:     # coloured dark glass + crisp 1px edge
+            glow.setAlphaF(ACRYLIC_TINT_FILL / (2 if self.stopped_out else 1))
+        else:
+            glow.setAlpha(16 if self.stopped_out else 30)
         painter.setBrush(glow)
         rim = QColor(a)
-        rim.setAlpha(120 if self.stopped_out else 220)
-        painter.setPen(QPen(rim, 1.4))
+        rim.setAlpha((90 if self.stopped_out else 170) if dark else (120 if self.stopped_out else 220))
+        painter.setPen(QPen(rim, 1.0 if dark else 1.4))
         painter.drawRoundedRect(rect, 11, 11)
-        if not self.stopped_out:
+        if not self.stopped_out and not dark:
             halo = QColor(a)
             halo.setAlpha(60)
             painter.setPen(QPen(halo, 3.0))
@@ -2309,7 +2324,7 @@ class FavoriteChannelCard(GlassFrame):
 
     def __init__(self, channel_id, theme="dark", parent=None, on_remove=None, on_unpin=None,
                  mode="three", on_mode=None):
-        super().__init__(parent, theme=theme, accent=accent_colors()[0], radius=14.0, bar=False)
+        super().__init__(parent, theme=theme, accent=accent_colors()[0], radius=12.0, bar=False)
         self.channel_id = channel_id
         self.mode = mode
         self.on_mode = on_mode
@@ -3100,7 +3115,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         menu.setStyleSheet(
-            f"QMenu {{ background: {'rgba(24, 27, 38, 235)' if dark else 'rgba(255, 255, 255, 240)'};"
+            f"QMenu {{ background: {glass_rgba(ACRYLIC_BASE, 0.94) if dark else 'rgba(255, 255, 255, 240)'};"
             f" border: 1px solid {p['control_border']}; border-radius: 12px; padding: 5px; }}"
             f" QMenu::item {{ color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px;"
             f" padding: 5px 16px 5px 26px; border-radius: 8px; }}"
