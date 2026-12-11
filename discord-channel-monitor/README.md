@@ -8,6 +8,25 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 
 ---
 
+## UI Display
+
+> All screenshots use made-up demo data: fictional servers (*Northwind Options*, *Harbor Traders*), channels (`#alpha-options`, `#spx-0dte-flow`, `#general-chat`, `#swing-ideas`), members (Alex, Maya, Sam, Jordan), placeholder IDs and example contracts. No real account, token or trade is shown.
+
+**Main panel & pop-up stack** (dark / light)
+
+<img src="assets/screenshots/ui_panel_toasts_dark_en.webp" alt="Main panel and pop-up stack, dark mode" width="860">
+<img src="assets/screenshots/ui_panel_toasts_light_en.webp" alt="Main panel and pop-up stack, light mode" width="860">
+
+- **Main panel (left):** toolbar (language, sound, theme, pin, clear, mark read, settings), Member / Server filters, ticker search with **Signals only**, then the ⭐ Favorite area. Each signal channel keeps its pinned **Current entry** above **TRIM** / **STOP OUT** updates, and mentions are shown as names (`@Alerts`, `@Sam`). Below that is the ordinary message stream: author, server · channel and ET time. A keyword hit gets a highlighted border. Double-click a card to copy its contract (a small "✓ Copied" badge appears); right-click for the menu; click the channel or time to open the message in Discord.
+- **Pop-up stack (right):** Favorite pop-ups stay on top with a red glow until closed. A STOP OUT shows a **Closed · hides in 30s** countdown. Ordinary pop-ups stack below without overlapping and hide after 3 minutes by default. Each has a × button; clicking a pop-up opens the panel.
+
+**Settings**
+
+<img src="assets/screenshots/ui_settings_dark_en.webp" alt="Settings dialog" width="860">
+
+- **Left:** token (masked), language, channel groups, ticker filter, dock edge, active hours with **US Eastern session presets**, strong / noise keyword rules, pop-up stay time and global sound options.
+- **Right:** volume, default tone, theme and look, then the **Server + member watches** and **Favorite (signal) channels** sections. Each section has its "Number of …" row with **Mute All** / **Reset** on the same line, and a per-row tone: watches are muted by default, Favorites follow `Default (global: …)`.
+
 ## Features
 
 ### 1. Multiple servers & members
