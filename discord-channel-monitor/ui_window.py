@@ -244,6 +244,30 @@ def save_config(cfg: dict):
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
 
+COMBO_AVATAR_SIZE = 18
+
+
+def initial_avatar_pixmap(text: str, size: int = COMBO_AVATAR_SIZE, color: str = None) -> QPixmap:
+    """Round placeholder with the first letter (shown until the real avatar is downloaded)."""
+    scale = 2
+    pixmap = QPixmap(size * scale, size * scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color or accent_colors()[0]))
+    painter.drawEllipse(0, 0, size * scale, size * scale)
+    painter.setPen(QColor("#FFFFFF"))
+    font = painter.font()
+    font.setPixelSize(int(size * scale * 0.55))
+    font.setBold(True)
+    painter.setFont(font)
+    painter.drawText(QRect(0, 0, size * scale, size * scale), Qt.AlignmentFlag.AlignCenter,
+                     (str(text or "?").strip()[:1] or "?").upper())
+    painter.end()
+    return pixmap
+
+
 def round_avatar_pixmap(data: bytes, size: int = 30) -> QPixmap:
     source = QPixmap()
     if not isinstance(data, (bytes, bytearray)) or not source.loadFromData(bytes(data)):
@@ -2587,6 +2611,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             lbl.setProperty("i18n_key", key)
             self.filter_labels.append(lbl)
             combo.setFixedHeight(28)
+            combo.setIconSize(QSize(COMBO_AVATAR_SIZE, COMBO_AVATAR_SIZE))
             combo.setMinimumWidth(64)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(4)
@@ -2825,15 +2850,39 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             for item in items:
                 if key == "server_filter":
                     label = self.names.guild_name(item) or item
+                    icon = self._guild_icon_pixmap(item)
+                    combo.addItem(QIcon(icon) if icon is not None else QIcon(), label, item)
                 else:
+                    # display name (nick > global_name > username) + round avatar; the
+                    # configured token (user ID / name) stays the filter value.
                     label = self.names.user_name(item) or item
-                combo.addItem(label, item)
+                    combo.addItem(QIcon(self._member_combo_avatar(item, label)), label, item)
+                combo.setItemData(combo.count() - 1, item, Qt.ItemDataRole.ToolTipRole)
             wanted = self.config.get(key, "ALL")
             idx = combo.findData(wanted)
             combo.setCurrentIndex(idx if idx >= 0 else 0)
             combo.blockSignals(False)
         self.member_filter = self.member_filter_combo.currentData() or "ALL"
         self.server_filter = self.server_filter_combo.currentData() or "ALL"
+
+    def _member_combo_avatar(self, member, label) -> QPixmap:
+        """18px round avatar for a configured member (downloads in the background when missing;
+        the first-letter placeholder is shown meanwhile)."""
+        url = self.names.user_avatar_url(member, 64)
+        if url:
+            data = self.avatars.get(url)      # cached -> bytes, else download -> _avatar_ready
+            if isinstance(data, (bytes, bytearray)):
+                pixmap = round_avatar_pixmap(bytes(data), COMBO_AVATAR_SIZE * 2)
+                if not pixmap.isNull():
+                    return pixmap
+        # placeholder letter: the display name, else "?" for a bare numeric ID
+        return initial_avatar_pixmap("?" if str(label).isdigit() else label)
+
+    def refresh_member_combo_icons(self):
+        combo = self.member_filter_combo
+        for i in range(1, combo.count()):
+            member = combo.itemData(i)
+            combo.setItemIcon(i, QIcon(self._member_combo_avatar(member, combo.itemText(i))))
 
     def _filter_combo_changed(self, *_):
         self.member_filter = self.member_filter_combo.currentData() or "ALL"
@@ -3561,23 +3610,29 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if self.names.update_from_event(event_type, data):
             self.bridge.names_updated.emit()
 
-    def _request_names(self, guild_ids, channel_ids):
-        """One rate-limited REST lookup per unknown ID (only while connected)."""
+    def _request_names(self, guild_ids, channel_ids, users=()):
+        """One rate-limited REST lookup per unknown ID (only while connected). users are
+        (guild_id, user_id) pairs: /guilds/{g}/members/{u}, falling back to /users/{u}."""
         token = self.config.get("token", "")
         if not token or self.dc_client is None or self._closing:
             return
         todo = self.names.missing(guild_ids, channel_ids)
-        if not todo:
+        todo_users = self.names.missing_users(users)
+        if not todo and not todo_users:
             return
         fetch = discord_json_fetcher(token)
 
         def work():
             changed = False
+            for guild_id, user_id in todo_users:      # members first: they label the dropdown
+                if self._closing:
+                    break
+                changed |= self.names.resolve_user(guild_id, user_id, fetch)
             for kind, key in todo:
                 if self._closing:
                     break
                 changed |= self.names.resolve(kind, key, fetch)
-            if changed:
+            if changed and not self._closing:
                 self.bridge.names_updated.emit()
         try:
             self._names_executor.submit(work)
@@ -3585,15 +3640,16 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             pass
 
     def _request_visible_names(self):
-        guild_ids, channel_ids = [], []
+        guild_ids, channel_ids, users = [], [], []
         for watch in active_watches(self.config.get("member_watches")):
             guild_ids.append(watch["guild_id"])
             channel_ids.extend(c.strip() for c in watch["channel_id"].split(","))
+            users.extend((watch["guild_id"], m.strip()) for m in watch["members"].split(",") if m.strip().isdigit())
         channel_ids.extend(self.get_monitored_channel_ids())
         for card in self.signals_container.findChildren(DiscordMessageCard):
             guild_ids.append(card.guild_id)
             channel_ids.append(card.channel_id)
-        self._request_names(list(dict.fromkeys(guild_ids)), list(dict.fromkeys(channel_ids)))
+        self._request_names(list(dict.fromkeys(guild_ids)), list(dict.fromkeys(channel_ids)), users)
 
     def _names_updated(self):
         if self._closing:
@@ -3693,11 +3749,17 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             for card in self.signals_container.findChildren(DiscordMessageCard):
                 if card.guild_id and self.names.guild_icon_url(card.guild_id) == url:
                     card.set_guild_icon(pixmap)
+            combo = self.server_filter_combo
+            for i in range(1, combo.count()):
+                if self.names.guild_icon_url(combo.itemData(i)) == url:
+                    combo.setItemIcon(i, QIcon(pixmap))
             return
         pixmap = round_avatar_pixmap(data, DiscordMessageCard.AVATAR_SIZE)
         if pixmap.isNull():
             return
         self._avatar_pixmaps[url] = pixmap
+        if "/avatars/" in url or "/embed/avatars/" in url:
+            self.refresh_member_combo_icons()
         for card in self.signals_container.findChildren(DiscordMessageCard):
             if card.avatar_url == url:
                 card.set_avatar(pixmap)

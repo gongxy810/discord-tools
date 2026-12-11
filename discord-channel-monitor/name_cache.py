@@ -28,7 +28,8 @@ class NameCache:
         self.path = Path(path)
         self._lock = threading.Lock()
         # guild_icons: guild id -> icon hash, "" = known to have no icon.
-        self._data = {"guilds": {}, "channels": {}, "users": {}, "guild_icons": {}}
+        # user_avatars: user id -> avatar hash, "" = known to use the default avatar.
+        self._data = {"guilds": {}, "channels": {}, "users": {}, "guild_icons": {}, "user_avatars": {}}
         self._failed = {}
         self._pending = set()
         try:
@@ -55,6 +56,17 @@ class NameCache:
             return ""
         # PNG works for animated ("a_") icons too (first frame).
         return f"https://cdn.discordapp.com/icons/{guild_id}/{icon}.png?size={size}"
+
+    def user_avatar_known(self, user_id) -> bool:
+        return str(user_id or "").strip() in self._data["user_avatars"]
+
+    def user_avatar_url(self, user_id, size=64) -> str:
+        """CDN avatar of a user ID ("" until the avatar hash is known)."""
+        key = str(user_id or "").strip()
+        if key not in self._data["user_avatars"]:
+            return ""
+        from avatar_cache import avatar_url
+        return avatar_url({"id": key, "avatar": self._data["user_avatars"][key] or None}, size)
 
     def guild_label(self, guild_id) -> str:
         return self.guild_name(guild_id) or tr("card.server", id=guild_id)
@@ -127,6 +139,17 @@ class NameCache:
             self.save()
         return changed
 
+    def _set_user_avatar(self, user_id, avatar) -> bool:
+        key = str(user_id or "").strip()
+        if not key.isdigit():
+            return False
+        value = str(avatar or "").strip()
+        with self._lock:
+            if self._data["user_avatars"].get(key) == value:
+                return False
+            self._data["user_avatars"][key] = value
+            return True
+
     def learn_from_message(self, message: dict) -> bool:
         """Remember how to label configured member tokens (ID / username / global name)."""
         author = message.get("author") or {}
@@ -137,6 +160,8 @@ class NameCache:
         for key in ("id", "username", "global_name"):
             if author.get(key):
                 changed |= self._set("users", str(author[key]).strip().lower(), name)
+        if author.get("id") and "avatar" in author:
+            changed |= self._set_user_avatar(author["id"], author.get("avatar"))
         return changed
 
     # ---- REST fallback
@@ -156,6 +181,61 @@ class NameCache:
                     self._pending.add((kind, key))
                     out.append((kind, key))
         return out
+
+    def missing_users(self, pairs):
+        """[(guild_id, user_id)] of configured numeric user IDs without a cached name or avatar,
+        not in flight and not recently failed. guild_id may be "" (then only /users is tried)."""
+        now = time.time()
+        out, seen = [], set()
+        with self._lock:
+            for guild_id, user_id in pairs:
+                key = str(user_id or "").strip()
+                if not key.isdigit() or key in seen:
+                    continue
+                seen.add(key)
+                known = key in self._data["users"] and key in self._data["user_avatars"]
+                if known or ("users", key) in self._pending:
+                    continue
+                if now - self._failed.get(("users", key), 0) < FAILED_RETRY_SECONDS:
+                    continue
+                self._pending.add(("users", key))
+                out.append((str(guild_id or "").strip(), key))
+        return out
+
+    def resolve_user(self, guild_id: str, user_id: str, fetch_json) -> bool:
+        """Profile of one user ID: GET /guilds/{g}/members/{u} first (server nickname + user),
+        falling back to GET /users/{u} when there is no server or no access.
+        Name: nick > global_name > username. Saves on change; failures are not retried soon."""
+        key = str(user_id or "").strip()
+        try:
+            user, nick = None, ""
+            if guild_id:
+                body = fetch_json(f"/guilds/{guild_id}/members/{key}")
+                if isinstance(body, dict) and isinstance(body.get("user"), dict):
+                    user, nick = body["user"], str(body.get("nick") or "")
+            if user is None:
+                body = fetch_json(f"/users/{key}")
+                if isinstance(body, dict) and body.get("id"):
+                    user = body
+            if user is None:
+                self._failed[("users", key)] = time.time()
+                return False
+            name = nick or user.get("global_name") or user.get("username") or ""
+            changed = self._set("users", key, name)
+            if user.get("username"):
+                changed |= self._set("users", str(user["username"]).strip().lower(), name)
+            changed |= self._set_user_avatar(key, user.get("avatar"))
+            if not name:
+                self._failed[("users", key)] = time.time()
+            if changed:
+                self.save()
+            return changed
+        except Exception:
+            self._failed[("users", key)] = time.time()
+            return False
+        finally:
+            with self._lock:
+                self._pending.discard(("users", key))
 
     def resolve(self, kind: str, key: str, fetch_json) -> bool:
         """fetch_json(path) -> dict or None. Records failures so the ID is not re-requested soon."""
