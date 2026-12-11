@@ -20,11 +20,15 @@ def normalize_watches(raw, min_slots: int = DEFAULT_SLOT_COUNT) -> list:
     for item in raw or []:
         if not isinstance(item, dict):
             continue
-        watches.append({
+        watch = {
             "guild_id": str(item.get("guild_id") or "").strip(),
             "members": ", ".join(_split(item.get("members"))),
             "channel_id": ", ".join(_split(item.get("channel_id"))),
-        })
+        }
+        sound = str(item.get("sound") or "").strip()
+        if sound and sound != "default":
+            watch["sound"] = sound       # own alert tone; missing = follow the global tone
+        watches.append(watch)
     while len(watches) < min_slots:
         watches.append({"guild_id": "", "members": "", "channel_id": ""})
     return watches

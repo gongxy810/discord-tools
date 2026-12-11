@@ -39,11 +39,16 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 - **Quiet hours**: the connection stays up and new messages are recorded silently on the panel.
 - **Active hours**: new messages also appear in a separate pop-up. It stays for 1 / 3 / 5 / 15 minutes, a custom time, or until you close it with ×.
 
-### 5. Sound alerts
-- New live messages play a soft, short chat-style "double drop" tone (`assets/sounds/notify_wechat.wav`, synthesized locally by `tools/generate_notify_sound.py`).
+### 5. Sound alerts (8 built-in tones, your own sounds, one tone per row)
+- **8 built-in chat-style tones**, all soft and click-free (0.2–0.45 s), synthesized locally by `tools/generate_notify_sounds.py` into `assets/sounds/`:
+  Classic (default), Blocks (wooden marimba), Cute (rising bubbles), Ethereal (wind chime), Playful (bouncy double hop), Crisp (glass / water drop), Lively (three-note arpeggio), Elegant (electric-piano chord).
+- **Your own sounds**: Settings → **Manage / import sounds** adds as many local sounds as you like (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.flac`), each with a name, preview and delete.
+  - A short `.wav` is copied as-is.
+  - Other formats or long audio are cut: enter a start time (e.g. `00:05`) and a length (default 2.5 s, 0.5–10 s). Long `.wav` files are cut without extra software; other formats need [ffmpeg](https://ffmpeg.org/) on your PATH. Without it you get a clear message, never a crash.
+  - Imported sounds are stored in `~/.local/state/dennis-tape-monitor/custom_sounds/` and appear in every tone drop-down.
+- **One tone per row**: every ⭐ favourite channel row and every server + member row in Settings has a small tone drop-down. **Default (global)** uses the global tone; pick any built-in or imported sound to tell sources apart by ear. If a message hits both a favourite channel and a member watch, the favourite channel's tone wins.
+- **Global settings**: on/off switch, quiet-hours mute (on by default), volume (70% by default) with **Preview**, and the global default tone (picking one plays it once).
 - History loaded at startup never rings, and a 1.5-second cooldown makes a burst of messages ring once.
-- Muted automatically during quiet hours (can be turned off).
-- In Settings: an on/off switch, the quiet-hours mute, a volume slider (70% by default) with a **Preview** button, and the tone file: the default, or any local `.wav` you choose (**Reset** returns to the default).
 
 ### 6. Edge tab & read status
 - The top-left corner of the panel and the edge tab show **your Discord avatar and display name** while connected. When disconnected they show a red dot and `Discord Monitor`.
@@ -131,5 +136,5 @@ On first start, click ⚙ **Settings** (top right), enter your token and the ser
 - After copying the token you **can close the browser tab**; monitoring keeps running. But **do not click "Log Out"**: that invalidates the token and you would need a new one.
 - **Your data stays on your computer and is never uploaded**:
   - Config file: `~/.dennis_tape_monitor_config.json`
-  - Message history, avatar and image caches: `~/.local/state/dennis-tape-monitor/`
+  - Message history, avatar and image caches, imported sounds: `~/.local/state/dennis-tape-monitor/`
 - The tool only reads messages; it never sends anything for you. Using a user token is automation; judge the risk under Discord's Terms of Service yourself.
