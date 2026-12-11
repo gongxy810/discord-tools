@@ -33,20 +33,22 @@ class TestTooltipStyle(unittest.TestCase):
         self.assertEqual(glass.tooltip_colors("light"), {"background": "#FFFFFF", "border": "#CBD5E1", "text": "#0F172A"})
         self.assertEqual(glass.tooltip_colors("dark"), {"background": "#1E293B", "border": "#475569", "text": "#F8FAFC"})
         for theme in ("light", "dark"):
-            qss = glass.tooltip_qss(theme)
-            self.assertNotIn("rgba", qss)
-            self.assertIn("border-radius: 6px; padding: 5px 10px;", qss)
+            self.assertTrue(all(v.startswith("#") and len(v) == 7 for v in glass.tooltip_colors(theme).values()))
+        self.assertNotIn("rgba", glass.TOOLTIP_QSS)
+        self.assertIn("border-radius: 6px; padding: 5px 10px;", glass.TOOLTIP_QSS)
         self.assertGreater(QColor("#F8FAFC").lightness(), 200)       # dark mode: light text
 
-    def test_app_sheet_and_palette_follow_the_theme(self):
+    def test_app_sheet_set_once_palette_follows_the_theme(self):
         glass.apply_tooltip_theme("light")
-        self.assertIn(glass.tooltip_qss("light"), self.app.styleSheet())
-        self.assertEqual(QToolTip.palette().color(QToolTip.palette().ColorRole.ToolTipBase).name(), "#ffffff")
-        glass.apply_tooltip_theme("dark")
-        sheet = self.app.styleSheet()
-        self.assertIn(glass.tooltip_qss("dark"), sheet)
-        self.assertEqual(len(re.findall(r"QToolTip \{", sheet)), 1)           # replaced, not stacked
-        self.assertEqual(QToolTip.palette().color(QToolTip.palette().ColorRole.ToolTipText).name(), "#f8fafc")
+        self.assertEqual(self.app.styleSheet().count(glass.TOOLTIP_QSS), 1)
+        role = QToolTip.palette().ColorRole
+        self.assertEqual(QToolTip.palette().color(role.ToolTipBase).name(), "#ffffff")
+        self.assertEqual(QToolTip.palette().color(role.Mid).name(), "#cbd5e1")
+        with patch.object(self.app, "setStyleSheet") as app_sheet:   # switching never re-polishes the app
+            glass.apply_tooltip_theme("dark")
+        app_sheet.assert_not_called()
+        self.assertEqual(QToolTip.palette().color(role.ToolTipText).name(), "#f8fafc")
+        self.assertEqual(QToolTip.palette().color(role.ToolTipBase).name(), "#1e293b")
 
     def show_tip(self, widget):
         """What Qt sends on hover; returns the rendered tip's (edge, centre) colours."""
@@ -94,10 +96,10 @@ class TestTooltipStyle(unittest.TestCase):
 class TestWindowTooltipsAndMute(WindowCase):
     def test_window_theme_switch_restyles_tooltips(self):
         w = self.make_window(theme="light")
-        self.assertIn(glass.tooltip_qss("light"), self.app.styleSheet())
+        role = QToolTip.palette().ColorRole
+        self.assertEqual(QToolTip.palette().color(role.ToolTipBase).name(), "#ffffff")
         w.toggle_theme()
-        self.assertIn(glass.tooltip_qss("dark"), self.app.styleSheet())
-        self.assertNotIn(glass.tooltip_qss("light"), self.app.styleSheet())
+        self.assertEqual(QToolTip.palette().color(role.ToolTipBase).name(), "#1e293b")
 
     def test_sound_button_sits_next_to_language_and_shows_state(self):
         w = self.make_window()

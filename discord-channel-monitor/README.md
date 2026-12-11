@@ -61,14 +61,13 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
   - **Quit**: disconnects and exits.
 - **Remembers where you left it**: the panel reopens at its last position and size (Settings → *Remember last window position & size*, on by default). The small edge tab or a minimised window never overwrites the saved size, and if that position was on a monitor that is no longer connected, the panel opens centred on the main screen instead. Turn the switch off to always start at the default size in the centre.
 
-### 7. Windows 11 liquid-glass UI & personalization
-- Native DWM acrylic blur.
-- **Dark mode = Windows 11 Acrylic** (in the style of ExplorerBlurMica): a deep, cool blue-black tint (`#10141E`, about 55% opaque) lets your blurred wallpaper glow through while text stays crisp.
-  - Every window (panel, pop-up alert, edge tab, Settings) has the same see-through dark glass with a 1px cool hairline edge; no grey fills, gradients or thick borders.
-  - Buttons and the Member / Server filters are faint glass (5% white, 11% on hover) with fine 1px edges and bright `#F1F5F9` icons.
-  - Message and ⭐ Favorite cards are quiet dark glass with 12px corners that brighten slightly under the mouse, like a selected row in File Explorer. Current entry, TRIM, STOP OUT and member colours stay, as tinted dark glass with a clear 1px border.
-- Light mode keeps its bright frosted look.
-- One-click dark / light mode, applied everywhere.
+### 7. Windows 11 glass UI & personalization
+- Native DWM acrylic blur behind every window (panel, pop-up alert, edge tab, Settings).
+- **One glass, day and night**: light and dark mode are the same flat, see-through Windows 11 Acrylic design with the colours inverted: same layers, 12px corners and 1px hairline edges everywhere, with no 3D gradients, sheen or heavy shadows.
+  - Dark: a deep cool blue-black tint (`#10141E`, about 55% opaque) lets the blurred wallpaper glow through, with bright `#F1F5F9` text.
+  - Light: a clear pale tint (`#F8FAFC`) with crisp dark text.
+  - Buttons and filters are faint glass with a 1px edge, slightly brighter on hover. Message and ⭐ Favorite cards are quiet glass that brightens slightly under the mouse. Current entry, TRIM, STOP OUT and member colours are tinted glass with a clear 1px border.
+- **Instant theme switch**: switching between light and dark only recolours what is on screen; message cards are never rebuilt, so it stays smooth with hundreds of messages.
 - 6 accent colors.
 - Use your own background image and adjust its overlay.
 - 8 app icons to choose from; the choice applies to the taskbar, the window and the desktop shortcut.
