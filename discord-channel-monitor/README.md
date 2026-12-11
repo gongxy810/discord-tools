@@ -48,6 +48,7 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
   - Imported sounds are stored in `~/.local/state/dennis-tape-monitor/custom_sounds/` and appear in every tone drop-down.
 - **One tone per row**: every ⭐ favourite channel row and every server + member row in Settings has a small tone drop-down. **Default (global)** uses the global tone; pick any built-in or imported sound to tell sources apart by ear. If a message hits both a favourite channel and a member watch, the favourite channel's tone wins.
 - **Global settings**: on/off switch, quiet-hours mute (on by default), volume (70% by default) with **Preview**, and the global default tone (picking one plays it once). **Reset** puts all of it back to the defaults and sets every row to **Default (global)**.
+- **One-click mute**: the speaker button in the top bar (next to the language button) mutes or unmutes all alert sounds at once; it stays in sync with the switch in Settings.
 - History loaded at startup never rings, and a 1.5-second cooldown makes a burst of messages ring once.
 
 ### 6. Edge tab & read status

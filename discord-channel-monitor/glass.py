@@ -1,10 +1,11 @@
 """Liquid-glass look: palette, app icon drawing, glass painting and small custom widgets."""
 import os
+import re
 
-from PyQt6.QtCore import QObject, QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath,
-                         QPen, QPixmap, QRadialGradient)
-from PyQt6.QtWidgets import QPushButton, QWidget
+                         QPalette, QPen, QPixmap, QRadialGradient)
+from PyQt6.QtWidgets import QApplication, QPushButton, QToolTip, QWidget
 
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 ICON_ICO = os.path.join(ASSETS_DIR, "app_icon.ico")
@@ -294,7 +295,8 @@ def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint
 # ---------------------------------------------------------------- widgets
 class GlassIconButton(QPushButton):
     """Round translucent glass button with a monochrome vector glyph."""
-    KINDS = ("clear", "read", "pin", "settings", "minimize", "close", "sun", "moon", "plus", "text")
+    KINDS = ("clear", "read", "pin", "settings", "minimize", "close", "sun", "moon", "plus", "text",
+             "sound_on", "sound_off")
 
     def __init__(self, kind: str, text: str = "", tooltip: str = "", parent=None, theme="dark", size=26):
         super().__init__(text, parent)
@@ -400,6 +402,24 @@ class GlassIconButton(QPushButton):
             f.setBold(True)
             painter.setFont(f)
             painter.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
+        elif k in ("sound_on", "sound_off"):
+            # speaker: box + cone, then sound waves (on) or a slash (muted)
+            speaker = QPainterPath()
+            speaker.moveTo(c.x() - 6.0 * u, c.y() - 2.0 * u)
+            speaker.lineTo(c.x() - 3.6 * u, c.y() - 2.0 * u)
+            speaker.lineTo(c.x() - 0.4 * u, c.y() - 5.0 * u)
+            speaker.lineTo(c.x() - 0.4 * u, c.y() + 5.0 * u)
+            speaker.lineTo(c.x() - 3.6 * u, c.y() + 2.0 * u)
+            speaker.lineTo(c.x() - 6.0 * u, c.y() + 2.0 * u)
+            speaker.closeSubpath()
+            painter.drawPath(speaker)
+            if k == "sound_on":
+                for radius in (3.0 * u, 5.6 * u):
+                    painter.drawArc(QRectF(c.x() - 0.4 * u - radius, c.y() - radius, 2 * radius, 2 * radius),
+                                    -45 * 16, 90 * 16)
+            else:
+                painter.drawLine(QPointF(c.x() + 1.8 * u, c.y() - 2.6 * u), QPointF(c.x() + 6.6 * u, c.y() + 2.6 * u))
+                painter.drawLine(QPointF(c.x() + 6.6 * u, c.y() - 2.6 * u), QPointF(c.x() + 1.8 * u, c.y() + 2.6 * u))
         elif k == "moon":
             moon = QPainterPath()
             moon.addEllipse(c, 5.5 * u, 5.5 * u)
@@ -549,6 +569,79 @@ class EdgeTab(QWidget):
 
     def sizeHint(self):
         return QSize(self.WIDTH, self.HEIGHT)
+
+
+# ---------------------------------------------------------------- tool tips
+# Opaque hex colours only: on Windows a translucent (rgba) tool-tip background is drawn black.
+TOOLTIP_COLORS = {
+    "light": {"background": "#FFFFFF", "border": "#CBD5E1", "text": "#0F172A"},
+    "dark": {"background": "#1E293B", "border": "#475569", "text": "#F8FAFC"},
+}
+_tooltip_theme = "dark"
+_tooltip_filter = None
+
+
+def tooltip_colors(theme) -> dict:
+    return TOOLTIP_COLORS["light" if theme == "light" else "dark"]
+
+
+def tooltip_qss(theme) -> str:
+    c = tooltip_colors(theme)
+    return (f"QToolTip {{ background-color: {c['background']}; color: {c['text']}; "
+            f"border: 1px solid {c['border']}; border-radius: 6px; padding: 5px 10px; }}")
+
+
+def _tooltip_palette(theme):
+    c = tooltip_colors(theme)
+    palette = QToolTip.palette()
+    for role, value in ((QPalette.ColorRole.ToolTipBase, c["background"]), (QPalette.ColorRole.ToolTipText, c["text"]),
+                        (QPalette.ColorRole.Window, c["background"]), (QPalette.ColorRole.WindowText, c["text"])):
+        palette.setColor(role, QColor(value))
+    return palette
+
+
+class _TooltipStyler(QObject):
+    """App-wide tool-tip handler. Qt styles a tool tip with the style sheet of the widget it
+    belongs to, so ancestor rules such as `background: transparent` / rgba backgrounds leaked
+    in and Windows drew the tip black. The tip is therefore shown without an owner widget:
+    only the application's QToolTip rule and palette apply. It hides when the mouse leaves
+    the widget (Qt itself still hides it on click, key press, wheel and timeout)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.owner = None
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == QEvent.Type.ToolTip:
+            text = obj.toolTip() if isinstance(obj, QWidget) else ""
+            if text:
+                QToolTip.showText(event.globalPos(), text, None)
+                self.owner = obj
+                return True
+        elif obj is self.owner and kind in (QEvent.Type.Leave, QEvent.Type.Hide):
+            QToolTip.hideText()
+            self.owner = None
+        return False
+
+
+def apply_tooltip_theme(theme):
+    """Tool tips of every window (main panel, settings, edge tab, cards, pop-ups) in the
+    theme's opaque colours: application style sheet + QToolTip palette, tips shown without
+    an owner widget (see _TooltipStyler). Call again on every theme switch."""
+    global _tooltip_theme, _tooltip_filter
+    _tooltip_theme = "light" if theme == "light" else "dark"
+    app = QApplication.instance()
+    if app is None:
+        return
+    sheet = re.sub(r"QToolTip \{[^}]*\}\s*", "", app.styleSheet() or "")
+    wanted = (sheet + "\n" if sheet.strip() else "") + tooltip_qss(_tooltip_theme)
+    if app.styleSheet() != wanted:        # re-setting would re-polish every widget
+        app.setStyleSheet(wanted)
+    QToolTip.setPalette(_tooltip_palette(_tooltip_theme))
+    if _tooltip_filter is None:
+        _tooltip_filter = _TooltipStyler(app)
+        app.installEventFilter(_tooltip_filter)
 
 
 # ---------------------------------------------------------------- stylesheet helpers

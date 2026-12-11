@@ -33,6 +33,7 @@ from glass import (ACCENTS, BRAND_A, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES,
                    UI_FONT_CSS, EdgeTab, GlassIconButton, StatusDot, accent_colors, accent_key, app_icon,
                    app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss, icon_choice,
                    paint_glass, pal, rgba as glass_rgba, scrollbar_qss, set_accent, set_icon_choice, style_combo_popup, theme_bus,
+                   apply_tooltip_theme,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
@@ -50,7 +51,9 @@ CONFIG_PATH = os.path.expanduser("~/.dennis_tape_monitor_config.json")
 IMAGE_CACHE_DIR = IMAGE_DIR
 HISTORY_DB_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/history.sqlite3")
 NY_TZ = ZoneInfo("America/New_York")
-MIN_WINDOW_WIDTH = 440     # full "Discord Monitor" title / account name + 8 header buttons (Segoe UI: ~437px)
+MIN_WINDOW_WIDTH = 440
+HEADER_BUTTON_SIZE = 22      # 9 round header buttons; compact so the avatar + name keep their room
+HEADER_BUTTON_SPACING = 3     # full "Discord Monitor" title / account name + 8 header buttons (Segoe UI: ~437px)
 MIN_WINDOW_HEIGHT = 360
 DEFAULT_WINDOW_SIZE = (440, 640)
 # Pop-up stay time: minutes; 0 = stays until closed (×).
@@ -2905,7 +2908,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.status_text.setStyleSheet("color: #64748B; font-size: 10px;")
 
         def icon_button(kind, text, tip, slot, checkable=False):
-            btn = GlassIconButton(kind, text, tip, theme=self.theme, size=24)
+            btn = GlassIconButton(kind, text, tip, theme=self.theme, size=HEADER_BUTTON_SIZE)
             if checkable:
                 btn.setCheckable(True)
             btn.clicked.connect(slot)
@@ -2915,6 +2918,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.lang_btn = icon_button("text", SHORT_NAMES[language()], tr("tip.language"), self.show_language_menu)
         self.language_menu = None
         self.theme_btn = icon_button("sun" if self.theme == "dark" else "moon", "", tr("tip.theme"), self.toggle_theme)
+        # 一键静音 / 开启声音: same glass button; muted = accent-tinted "checked" state.
+        self.sound_btn = icon_button("sound_on", "", "", self.toggle_sound, checkable=True)
+        self.update_sound_button()
         self.pin_btn = icon_button("pin", "", tr("tip.pin"), lambda: None, checkable=True)
         self.pin_btn.setChecked(self._pinned)
         self.pin_btn.toggled.connect(self.set_pinned)
@@ -2923,13 +2929,13 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         cfg_btn = self.cfg_btn = icon_button("settings", "", tr("tip.settings"), self.show_settings)
         self.min_btn = min_btn = icon_button("minimize", "−", tr("tip.minimize"), self.minimize_to_taskbar)
         self.close_btn = close_btn = icon_button("close", "×", tr("tip.quit"), self.quit_app)
-        self.header_buttons = [self.lang_btn, self.theme_btn, self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
+        self.header_buttons = [self.lang_btn, self.sound_btn, self.theme_btn, self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
         self._header_tips = [(self.lang_btn, "tip.language"), (self.theme_btn, "tip.theme"), (self.pin_btn, "tip.pin"),
                              (clear_btn, "tip.clear"), (read_btn, "tip.read"), (cfg_btn, "tip.settings"),
                              (min_btn, "tip.minimize"), (close_btn, "tip.quit")]
 
-        title_bar.setSpacing(4)
-        # avatar/icon | status dot (own slot, never over the text) | title (stretch) | 8 buttons (24px, 4px gap)
+        title_bar.setSpacing(HEADER_BUTTON_SPACING)
+        # avatar/icon | status dot (own slot, never over the text) | title (stretch) | 9 buttons (22px, 3px gap)
         self.title_lbl.setToolTip("Discord Monitor")
         self.status_dot.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         title_bar.addWidget(self.header_icon, 0)
@@ -3086,6 +3092,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             return
         for btn, key in self._header_tips:
             btn.setToolTip(tr(key))
+        self.update_sound_button()
         self.lang_btn.setText(SHORT_NAMES[language()])
         self.lang_btn.update()
         self.recover_btn.setText(tr("recover.button"))
@@ -3285,6 +3292,31 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 continue
             w.setVisible(self.card_matches_filters(w, member_f, server_f))
 
+    def sound_enabled(self) -> bool:
+        return sound_settings(self.config)["sound_enabled"]
+
+    def update_sound_button(self):
+        """Speaker with waves (on, tip "click to mute") or crossed out + tinted (muted)."""
+        on = self.sound_enabled()
+        self.sound_btn.blockSignals(True)
+        self.sound_btn.setChecked(not on)
+        self.sound_btn.blockSignals(False)
+        self.sound_btn.set_kind("sound_on" if on else "sound_off")
+        self.sound_btn.setToolTip(tr("tip.sound_mute" if on else "tip.sound_unmute"))
+
+    def toggle_sound(self, *_):
+        """一键静音 / 开启: flips the global sound_enabled, saves it, and updates an open
+        settings dialog's checkbox (the dialog's Save writes it back the other way)."""
+        self.set_sound_enabled(not self.sound_enabled())
+
+    def set_sound_enabled(self, enabled: bool):
+        self.config["sound_enabled"] = bool(enabled)
+        save_config(self.config)
+        self.update_sound_button()
+        dlg = getattr(self, "_settings_dialog", None)
+        if dlg is not None and not sip.isdeleted(dlg):
+            dlg.sound_enable_check.setChecked(bool(enabled))
+
     def toggle_theme(self):
         self.config["theme"] = "light" if self.theme == "dark" else "dark"
         save_config(self.config)
@@ -3408,7 +3440,11 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._expand_timer.stop()
         dlg = SettingsDialog(self, self.config)
         dlg.center_on_screen()
-        accepted = dlg.exec()
+        self._settings_dialog = dlg
+        try:
+            accepted = dlg.exec()
+        finally:
+            self._settings_dialog = None
         size = dlg.saved_size()
         if any(self.config.get(k) != v for k, v in size.items()):
             self.config.update(size)
@@ -3420,6 +3456,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.config.update(new_cfg)
             save_config(self.config)
             self.set_favorites_from_config()
+            self.update_sound_button()
             self.apply_appearance(icon_changed=icon_changed)
             self.setWindowOpacity(self.config.get("opacity", 0.92))
             self.set_pinned(not self.config.get("auto_hide", False))
@@ -3492,6 +3529,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def apply_theme_styles(self):
         """(Re)style every glass element of the main window for the current theme."""
         p = pal(self.theme)
+        apply_tooltip_theme(self.theme)       # opaque tool tips everywhere, follows the theme
         self.card.set_theme(self.theme)
         if self.card_shadow is not None:
             self.card_shadow.setColor(p["shadow"])

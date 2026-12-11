@@ -94,7 +94,7 @@ class TestWindowResize(unittest.TestCase):
         self.assertEqual(title.elided_text(), "Discord Monitor")
         self.assertLessEqual(w.status_dot.geometry().right(), title.geometry().left())
         self.assertGreaterEqual(w.header_buttons[0].geometry().left(), title.geometry().right())
-        self.assertEqual(w.header_buttons[0].width(), 24)
+        self.assertEqual(w.header_buttons[0].width(), ui.HEADER_BUTTON_SIZE)
         # Message card: author and server/channel keep real width (were squeezed to 1-2px).
         card = w.signals_container.findChildren(ui.DiscordMessageCard)[0]
         for label in (card.author_label, card.where_label):
