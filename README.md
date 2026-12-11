@@ -15,13 +15,13 @@ Installation and usage are described in each tool's README.
 
 > All screenshots use made-up demo data: fictional servers (*Northwind Options*, *Harbor Traders*), channels (`#alpha-options`, `#spx-0dte-flow`, `#general-chat`, `#swing-ideas`), members (Alex, Maya, Sam, Jordan), placeholder IDs and example contracts. No real account, token or trade is shown.
 
-**Main panel & pop-up stack** (dark / light)
+**Main panel & pop-up stack** (dark with the default accent / light with the *aurora* accent: highlight borders and glow follow Settings → Accent color)
 
 <img src="discord-channel-monitor/assets/screenshots/ui_panel_toasts_dark_en.webp" alt="Main panel and pop-up stack, dark mode" width="860">
 <img src="discord-channel-monitor/assets/screenshots/ui_panel_toasts_light_en.webp" alt="Main panel and pop-up stack, light mode" width="860">
 
 - **Main panel (left):** toolbar (language, sound, theme, pin, clear, mark read, settings), Member / Server filters, ticker search with **Signals only**, then the ⭐ Favorite area. Each signal channel keeps its pinned **Current entry** above **TRIM** / **STOP OUT** updates, and mentions are shown as names (`@Alerts`, `@Sam`). Below that is the ordinary message stream: author, server · channel and ET time. A keyword hit gets a highlighted border. Double-click a card to copy its contract (a small "✓ Copied" badge appears); right-click for the menu; click the channel or time to open the message in Discord.
-- **Pop-up stack (right):** Favorite pop-ups stay on top with a red glow until closed. A STOP OUT shows a **Closed · hides in 30s** countdown. Ordinary pop-ups stack below without overlapping and hide after 3 minutes by default. Each has a × button; clicking a pop-up opens the panel.
+- **Pop-up stack (right):** Favorite pop-ups stay on top with a highlight border and inner glow in your **theme accent colour** until closed; a STOP OUT turns the pop-up grey with a **Closed · hides in 30s** countdown. Ordinary pop-ups stack below without overlapping and hide after 3 minutes by default. Each has a × button; clicking a pop-up opens the panel.
 
 **Settings**
 

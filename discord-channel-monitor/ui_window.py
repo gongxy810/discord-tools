@@ -66,7 +66,7 @@ DEFAULT_WINDOW_SIZE = (440, 640)
 TOAST_DURATION_PRESETS = [(1, "settings.toast_1"), (3, "settings.toast_3"), (5, "settings.toast_5"),
                           (15, "settings.toast_15"), (0, "settings.toast_forever")]   # (minutes, i18n key)
 DEFAULT_TOAST_MINUTES = 3          # = 180 s
-FAVORITE_TOAST_ACCENT = "#EF4444"
+CLOSED_GREY = "#64748B"      # closed / expired: grey downgrade (not accent-driven)
 
 
 def toast_duration_ms(cfg: dict) -> int:
@@ -1723,12 +1723,20 @@ class GlassFrame(QFrame):
         self.theme, self.accent, self.radius, self.bar = theme, accent, radius, bar
         self.fills_window = fills_window   # outer shape of its window -> follow native corners
         self.hovered = False               # dark cards brighten slightly under the mouse
-        self.highlight = False             # 2px accent border (persistent Favorite pop-up)
+        self.highlight = False             # 2px border + glow in the *current theme accent*
         self.setStyleSheet("QFrame#GlassFrame { background: transparent; border: none; }")
 
     def set_accent(self, accent):
         self.accent = accent
         self.update()
+
+    def paint_accent(self):
+        """Highlighted frames (strong keyword, Favorite pop-up) take border, glow, light bar and
+        tinted glass from the current theme accent, read at paint time so an accent change
+        applies at once; other frames keep their own tint (member colour, grey when closed)."""
+        if self.highlight:
+            return QColor(accent_colors()[0])
+        return QColor(self.accent) if self.accent else None
 
     def enterEvent(self, event):
         self.hovered = True
@@ -1744,7 +1752,7 @@ class GlassFrame(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        accent = QColor(self.accent) if self.accent else None
+        accent = self.paint_accent()
         radius = win_glass.outer_radius(self, self.radius) if self.fills_window else self.radius
         paint_glass(painter, rect, radius, self.theme, tint=accent, blurred=win_glass.is_blurred(self),
                     surface="window" if self.fills_window else "card", hover=self.hovered)
@@ -3031,7 +3039,7 @@ class MessageToast(QWidget):
     """Separate new-message pop-up: a see-through glass window (native acrylic blur, theme
     tint) next to the panel / edge tab. Ordinary pop-ups hide after `duration_ms`
     (0 = until ×); a persistent one (Favorite channel: Current entry, TRIM, STOP OUT …)
-    has a red highlight border with an inner glow, no timer, and leaves only by × or when
+    has a highlight border with an inner glow in the current theme accent, no timer, and leaves only by × or when
     a newer message of the same channel replaces it. The main window stacks all pop-ups
     (layout_toasts); clicking one expands the panel."""
     RADIUS = GLASS_RADIUS
@@ -3060,7 +3068,7 @@ class MessageToast(QWidget):
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
-        accent_color = FAVORITE_TOAST_ACCENT if self.persistent else (parsed.get("accent") or accent_colors()[0])
+        accent_color = parsed.get("accent") or accent_colors()[0]   # highlight itself follows the theme accent
         # The card IS the window surface: blurred desktop shows through (no opaque layer,
         # no margin outside the blur).
         self.card = card = GlassFrame(self, theme=self.theme, accent=accent_color,
@@ -3128,11 +3136,12 @@ class MessageToast(QWidget):
             self.mark_closed()
 
     def mark_closed(self, seconds=None):
-        """The position is over (STOP OUT / ALL OUT): grey "Closed" badge instead of the red
-        alert look, then the pop-up hides itself after a short countdown."""
+        """The position is over (STOP OUT / ALL OUT): grey "Closed" badge instead of the accent
+        highlight, then the pop-up hides itself after a short countdown."""
         self.closed_out = True
         self._close_left = int(self.CLOSE_SECONDS if seconds is None else seconds)
-        self.card.set_accent("#64748B")
+        self.card.highlight = False          # grey downgrade: no accent glow once closed
+        self.card.set_accent(CLOSED_GREY)
         self.state_label.show()
         self._countdown(first=True)
         self._tick.start()
@@ -4509,7 +4518,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             return False
         if message_id:
             self._toasted_ids.add(message_id)
-        parsed = custom_message_toast(dict(message, _accent=FAVORITE_TOAST_ACCENT), self.names)
+        parsed = custom_message_toast(dict(message, _accent=""), self.names)   # "" -> theme accent
         parsed["closed"] = is_close_signal(message)
         self.show_toast_popup(parsed, self._et_time(message), persistent=True)
         return True

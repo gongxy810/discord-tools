@@ -12,13 +12,13 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 
 > All screenshots use made-up demo data: fictional servers (*Northwind Options*, *Harbor Traders*), channels (`#alpha-options`, `#spx-0dte-flow`, `#general-chat`, `#swing-ideas`), members (Alex, Maya, Sam, Jordan), placeholder IDs and example contracts. No real account, token or trade is shown.
 
-**Main panel & pop-up stack** (dark / light)
+**Main panel & pop-up stack** (dark with the default accent / light with the *aurora* accent: highlight borders and glow follow Settings → Accent color)
 
 <img src="assets/screenshots/ui_panel_toasts_dark_en.webp" alt="Main panel and pop-up stack, dark mode" width="860">
 <img src="assets/screenshots/ui_panel_toasts_light_en.webp" alt="Main panel and pop-up stack, light mode" width="860">
 
 - **Main panel (left):** toolbar (language, sound, theme, pin, clear, mark read, settings), Member / Server filters, ticker search with **Signals only**, then the ⭐ Favorite area. Each signal channel keeps its pinned **Current entry** above **TRIM** / **STOP OUT** updates, and mentions are shown as names (`@Alerts`, `@Sam`). Below that is the ordinary message stream: author, server · channel and ET time. A keyword hit gets a highlighted border. Double-click a card to copy its contract (a small "✓ Copied" badge appears); right-click for the menu; click the channel or time to open the message in Discord.
-- **Pop-up stack (right):** Favorite pop-ups stay on top with a red glow until closed. A STOP OUT shows a **Closed · hides in 30s** countdown. Ordinary pop-ups stack below without overlapping and hide after 3 minutes by default. Each has a × button; clicking a pop-up opens the panel.
+- **Pop-up stack (right):** Favorite pop-ups stay on top with a highlight border and inner glow in your **theme accent colour** until closed; a STOP OUT turns the pop-up grey with a **Closed · hides in 30s** countdown. Ordinary pop-ups stack below without overlapping and hide after 3 minutes by default. Each has a × button; clicking a pop-up opens the panel.
 
 **Settings**
 
@@ -59,7 +59,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - Set your own active hours (for example `08:00–17:00` ET), or use the one-click ET presets next to them: **All day** (schedule off), **Market 09:25–16:05** and **Extended 08:00–17:00**.
 - **Quiet hours**: the connection stays up and new messages are recorded silently on the panel.
 - **Active hours**: new messages also appear in a separate pop-up.
-  - **Favorite channels** (Current entry, TRIM, STOP OUT …): the pop-up has a red border with a soft inner glow and **never times out**. It closes only when you click ×. A newer message from the same channel replaces it in place; different Favorite channels stack below each other.
+  - **Favorite channels** (Current entry, TRIM, STOP OUT …): the pop-up has a highlight border with a soft inner glow in the current **theme accent colour** (Settings → Accent color; strong-keyword cards use the same highlight) and **never times out**. Once closed out (STOP OUT / ALL OUT / STC) it turns grey. It closes only when you click ×. A newer message from the same channel replaces it in place; different Favorite channels stack below each other.
   - **Ordinary member messages**: the pop-up hides after **3 minutes (180 s) by default**. Up to 3 are shown at once, newest first. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×; it does not affect Favorite pop-ups.
   - **Stacking:** all pop-ups form one column next to the panel (or the edge tab). Favorite pop-ups always come first, and ordinary pop-ups always start below the last Favorite one, with an 8 px gap. Nothing can cover a Favorite pop-up's text or its × button. Whenever a pop-up appears, is replaced, times out or is closed, the column re-stacks with a short slide, leaving no gaps or overlaps.
   - **Glass:** every pop-up is a see-through glass window with the native Windows acrylic blur and the Light / Dark theme tint, matching the main panel. The desktop shows through, while the text stays high-contrast.
