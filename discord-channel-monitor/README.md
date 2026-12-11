@@ -15,6 +15,7 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 - Each member automatically gets their own card color, so you can tell at a glance who is talking.
 - Cards show the real **server name, server icon, channel name and member avatar**. All times are in **US Eastern Time (ET)**.
 - Messages stay on the panel (and come back after a restart) until you click **Clear**.
+- Member IDs are turned into names automatically: on connect and whenever you save Settings, unknown numeric user IDs are looked up in the background (server member profile first, then the user profile, rate-limited) and cached. The **Member** filter then shows each member's name with an 18px round avatar, even before they post.
 
 ### 2. ⭐ Favorite: pinned signal channels
 - A dedicated area at the top of the panel. Click `+` to add a channel quickly, or set up several rows in Settings (5 by default, up to 15).

@@ -254,7 +254,7 @@ class TestWindowHistory(unittest.TestCase):
         with patch.object(self.window, '_request_names') as request, \
                 patch.object(self.window._history_executor, 'submit'):
             self.window._connection_status(self.window._generation, '🟢 已连接')
-        guilds, channels = request.call_args[0]
+        guilds, channels, _users = request.call_args[0]
         self.assertIn('777', guilds)
         self.assertIn('555', channels)
 
