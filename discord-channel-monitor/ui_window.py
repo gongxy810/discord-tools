@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QMenu, QListWidget, QListWidgetItem,
     QDoubleSpinBox
 )
-from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices, QActionGroup, QImageReader
+from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices, QActionGroup, QImageReader, QGuiApplication
 
 from discord_listener import DiscordGatewayClient, extract_self_user, get_default_discord_token
 from market_timer import recent_trading_days
@@ -90,6 +90,40 @@ DEFAULT_FAVORITE_SLOTS = 5
 MAX_FAVORITE_SLOTS = 15
 RESIZE_MARGIN = 8          # px edge band that resizes the panel instead of moving it
 QWIDGETSIZE_MAX = 16777215
+
+
+VISIBLE_HEADER = (120, 32)   # at least this much of the header must be on a screen to restore there
+
+
+def _int_or_none(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def initial_window_geometry(cfg: dict, screens: list, primary) -> QRect:
+    """Start-up geometry of the panel.
+
+    remember_window_geometry on + a saved x / y: the saved position and size (never below the
+    minimum, never larger than that screen), but only if enough of the header lies on one of
+    the connected screens' available areas — a window last seen on a monitor that is now
+    unplugged is centred on the primary screen instead. Off (or nothing saved): default size,
+    centred on the primary screen. `screens` / `primary` are available-geometry QRects."""
+    remember = cfg.get("remember_window_geometry", True)
+    w, h = window_size_from_config(cfg) if remember else DEFAULT_WINDOW_SIZE
+    x, y = _int_or_none(cfg.get("window_x")), _int_or_none(cfg.get("window_y"))
+    if remember and x is not None and y is not None:
+        header = QRect(x, y, w, min(h, 48))
+        for area in screens:
+            visible = header.intersected(area)
+            if visible.width() >= VISIBLE_HEADER[0] and visible.height() >= VISIBLE_HEADER[1]:
+                w = max(MIN_WINDOW_WIDTH, min(w, area.width()))
+                h = max(MIN_WINDOW_HEIGHT, min(h, area.height()))
+                return QRect(x, y, w, h)
+    w = max(MIN_WINDOW_WIDTH, min(w, primary.width()))
+    h = max(MIN_WINDOW_HEIGHT, min(h, primary.height()))
+    return QRect(primary.center().x() - w // 2, primary.center().y() - h // 2, w, h)
 
 
 def window_size_from_config(cfg: dict) -> tuple:
@@ -224,6 +258,7 @@ def load_config() -> dict:
         "member_watches": normalize_watches([], DEFAULT_SLOT_COUNT),
         "member_filter": "ALL",
         "server_filter": "ALL",
+        "remember_window_geometry": True,
         "window_width": DEFAULT_WINDOW_SIZE[0],
         "window_height": DEFAULT_WINDOW_SIZE[1]
     }
@@ -906,6 +941,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         overlay_row.addWidget(self.bg_overlay_slider)
         overlay_row.addWidget(self.bg_overlay_lbl)
 
+        self.remember_geometry_check = QCheckBox(tr("settings.remember_geometry"))
+        self.remember_geometry_check.setChecked(bool(self.config.get("remember_window_geometry", True)))
         self.auto_hide_check = QCheckBox(tr("settings.auto_hide"))
         self.auto_hide_check.setChecked(bool(self.config.get("auto_hide", False)))
 
@@ -988,7 +1025,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                            ("sound_choice", sound_choice_row),
                            ("theme", self.theme_check), ("accent", self.accent_combo),
                            ("icon", self.icon_combo), ("bg", bg_row), ("overlay", overlay_row),
-                           ("auto_hide", self.auto_hide_check), ("opacity", op_layout)):
+                           ("auto_hide", self.auto_hide_check),
+                           ("remember_geometry", self.remember_geometry_check), ("opacity", op_layout)):
             label = self.row_labels[key] = QLabel(tr(f"settings.row.{key}"))
             form.addRow(label, field)
 
@@ -1151,6 +1189,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.bg_reset_btn.setText(tr("settings.bg_reset"))
         self._update_bg_label()
         self.auto_hide_check.setText(tr("settings.auto_hide"))
+        self.remember_geometry_check.setText(tr("settings.remember_geometry"))
         self.dock_combo.setItemText(0, tr("settings.dock_left"))
         self.dock_combo.setItemText(1, tr("settings.dock_right"))
         self.language_combo.blockSignals(True)
@@ -1370,6 +1409,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                 {"channel_id": c.text(), "label": l.text(), "sound": snd.currentData()}
                 for (c, l), snd in zip(self.fav_inputs, self.fav_sound_combos)]),
             "auto_hide": self.auto_hide_check.isChecked(),
+            "remember_window_geometry": self.remember_geometry_check.isChecked(),
             "fixed_expanded": not self.auto_hide_check.isChecked(),
             "member_watches": normalize_watches([
                 {"guild_id": g.text(), "members": m.text(), "channel_id": c.text(), "sound": snd.currentData()}
@@ -2863,15 +2903,19 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.setWindowIcon(app_icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
-        init_w, init_h = window_size_from_config(self.config)
         self.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
-        self.resize(init_w, init_h)
+        # Last position + size (when remembered and still on a connected screen), else centred.
+        self._changing_geometry = True
+        self.setGeometry(initial_window_geometry(
+            self.config, [s.availableGeometry() for s in QGuiApplication.screens()],
+            QGuiApplication.primaryScreen().availableGeometry()))
+        self._changing_geometry = False
         self.setMouseTracking(True)
-        # Save the size shortly after a resize ends (system resizes send no mouse release).
+        # Save position + size 400 ms after a move / resize ends (system moves send no release).
         self._size_save_timer = QTimer(self)
         self._size_save_timer.setSingleShot(True)
         self._size_save_timer.setInterval(400)
-        self._size_save_timer.timeout.connect(self.save_window_size)
+        self._size_save_timer.timeout.connect(self.save_window_geometry)
         self.setWindowOpacity(1.0)
 
         main_layout = QVBoxLayout(self)
@@ -3698,16 +3742,32 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._dragging = False
         self._resize_edges = Qt.Edge(0)
         if was_active:
-            self.save_window_size()
+            self.save_window_geometry()
 
-    def save_window_size(self):
-        if self._compact or self._changing_geometry or self._closing:
-            return
-        w, h = max(MIN_WINDOW_WIDTH, self.width()), max(MIN_WINDOW_HEIGHT, self.height())
-        if (self.config.get("window_width"), self.config.get("window_height")) == (w, h):
-            return
-        self.config["window_width"], self.config["window_height"] = w, h
+    def save_window_geometry(self, force=False):
+        """Write x / y / width / height of the expanded panel. Never while it is tucked into
+        the edge tab, minimised or mid-collapse/expand, so the small tab never
+        overwrites the panel's size. `force` = on exit (closing flag already set)."""
+        if self._compact or self._changing_geometry or self.isMinimized():
+            return False
+        if self._closing and not force:
+            return False
+        g = self.geometry()
+        values = {"window_x": g.x(), "window_y": g.y(),
+                  "window_width": max(MIN_WINDOW_WIDTH, g.width()),
+                  "window_height": max(MIN_WINDOW_HEIGHT, g.height())}
+        if all(self.config.get(k) == v for k, v in values.items()):
+            return False
+        self.config.update(values)
         save_config(self.config)
+        return True
+
+    save_window_size = save_window_geometry      # older name
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if not self._compact and not self._changing_geometry and hasattr(self, "_size_save_timer"):
+            self._size_save_timer.start()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -4220,6 +4280,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 pass
 
     def quit_app(self):
+        self._size_save_timer.stop()
+        self.save_window_geometry(force=True)
         self._shutdown()
         self.close()
         app = QApplication.instance()
@@ -4227,6 +4289,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             app.quit()
 
     def closeEvent(self, event):
+        self._size_save_timer.stop()
+        self.save_window_geometry(force=True)
         self._shutdown()
         event.accept()
         app = QApplication.instance()

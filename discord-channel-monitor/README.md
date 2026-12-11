@@ -59,6 +59,7 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
   - **Clear**: clears the current message stream.
   - **Minimize**: minimizes to the taskbar.
   - **Quit**: disconnects and exits.
+- **Remembers where you left it**: the panel reopens at its last position and size (Settings → *Remember last window position & size*, on by default). The small edge tab or a minimised window never overwrites the saved size, and if that position was on a monitor that is no longer connected, the panel opens centred on the main screen instead. Turn the switch off to always start at the default size in the centre.
 
 ### 7. Windows 11 liquid-glass UI & personalization
 - Native DWM acrylic blur.
