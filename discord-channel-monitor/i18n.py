@@ -1,0 +1,580 @@
+"""Interface languages: 中文 (zh), English (en), Français (fr).
+
+Every user-visible UI string lives here under one key. `tr(key, **fields)` returns the text
+in the current language; `set_language()` switches it and notifies `language_bus().changed`
+so open windows re-label themselves immediately. Discord message content is never translated.
+
+Connection / backfill status lines are produced in Chinese by the listener (the UI also keys
+its state logic on them); `translate_status()` renders them in the current language.
+"""
+from __future__ import annotations
+
+import re
+
+LANGUAGES = {"zh": "中文", "en": "English", "fr": "Français"}
+SHORT_NAMES = {"zh": "中", "en": "EN", "fr": "FR"}
+DEFAULT_LANGUAGE = "zh"
+
+STRINGS = {
+    "zh": {
+        # header / main window
+        "app.title": "Discord Monitor",
+        "tip.language": "界面语言",
+        "tip.theme": "切换深色 / 浅色模式",
+        "tip.pin": "钉选：固定展开（默认）；取消钉选：鼠标移开后自动贴边收起",
+        "tip.clear": "清空当前消息流（消息会一直保留，直到点这里）",
+        "tip.read": "一键已读所有消息（不清除消息记录）",
+        "tip.settings": "设置",
+        "tip.minimize": "缩小到任务栏",
+        "tip.quit": "完全退出（断开连接并结束进程）",
+        "recover.button": "恢复连接",
+        "recover.tip": "手动恢复当前配置的连接；历史补齐仍遵守共享冷却时间",
+        "filter.member": "成员:",
+        "filter.server": "服务器:",
+        "filter.all": "全部",
+        # short status (footer)
+        "status.starting": "正在连接...",
+        "status.listening": "监听中",
+        "status.quiet": "静默监听",
+        "status.halted": "已停止自动监听",
+        "status.token_invalid": "Token无效",
+        "status.waiting": "等待恢复",
+        "status.reconnecting": "重连中",
+        "status.connecting": "连接中",
+        "status.backfill_paused": "补齐已暂停",
+        "status.backfill_pending": "历史待补齐",
+        "status.paused_tip": "监控已暂停，请展开查看原因并恢复连接",
+        "status.config_invalid": "Token 或监控配置无效",
+        # schedule line (footer)
+        "schedule.clock": "美东 {time} {zone}",
+        "schedule.all_day": "全天活跃 | {clock}",
+        "schedule.active": "活跃时段",
+        "schedule.quiet": "休眠时段",
+        # full status lines from the listener / history backfill
+        "raw.thread_error": "🔴 已停止自动监听：连接线程异常 ({reason})，请点击恢复连接",
+        "raw.off_hours": "非交易时段，监控休眠中",
+        "raw.connecting": "正在连接 Discord Gateway...",
+        "raw.server_reconnect": "服务器要求重连",
+        "raw.heartbeat": "🟡 心跳未确认，恢复连接中...",
+        "raw.connected": "🟢 已连接，Discord 频道实时监控中",
+        "raw.resumed": "🟢 会话已恢复，Discord 频道实时监控中",
+        "raw.reauth": "🟡 收到重新鉴权信号，重连中...",
+        "raw.session_invalid": "🟡 会话失效，重新建立连接",
+        "raw.session_invalid2": "🟡 会话失效，重新连接中",
+        "raw.no_socks": "🔴 已停止自动监听：缺少代理依赖 python-socks，请安装依赖并重新打包应用",
+        "raw.gateway_http": "🔴 已停止自动监听：Gateway HTTP {code}，请检查后在设置中保存以重试",
+        "raw.gateway_code": "🔴 已停止自动监听：Gateway {code}，请检查后在设置中保存以重试",
+        "raw.network_wait": "🟡 等待网络恢复：连续失败 {count} 次 ({reason})，5分钟后自动尝试",
+        "raw.disconnected": "🟡 断开 ({reason})，{delay}秒后重连 ({count})",
+        "raw.backfill_429": "HTTP 429: 暂停补齐，保留进度，冷却 {delay} 秒",
+        "raw.backfill_denied": "历史补齐 HTTP {code}，已停止自动补齐，请检查权限",
+        "raw.backfill_http": "历史补齐 HTTP {code}，保留进度",
+        "raw.backfill_paused_suffix": "；自动补齐已暂停，检查后在设置中保存以重试",
+        # message cards / pop-up
+        "card.group": "频道组",
+        "card.server": "服务器 {id}",
+        "card.et_tip": "美东时间 {time} ({zone})",
+        "card.no_text": "（无正文）",
+        "card.attachment": "发送了附件",
+        "card.open_attachment": "在浏览器中打开 Discord 附件",
+        "card.link": "Chart / 链接",
+        "card.unknown_author": "未知作者",
+        "card.file": "附件",
+        "toast.close": "关闭提示",
+        # images
+        "img.default": "图片",
+        "img.click": "点击查看大图",
+        "img.failed": "图片加载失败，点击在浏览器打开",
+        "img.loading": "图片加载中…",
+        "preview.open": "在浏览器打开",
+        "preview.copy": "复制图片",
+        "preview.copied": "已复制 ✓",
+        "preview.close": "关闭 (Esc)",
+        # ⭐ Favorite
+        "fav.title": "⭐ Favorite",
+        "fav.section.collapsed": "折叠",
+        "fav.section.three": "3个",
+        "fav.section.all": "全部",
+        "fav.card.collapsed": "折叠",
+        "fav.card.three": "3条",
+        "fav.card.all": "全部",
+        "fav.add_tip": "添加收藏频道（Channel ID）",
+        "fav.empty_hint": "点击右侧 + 添加带单频道 ID，开单消息会自动高亮置顶",
+        "fav.remove": "移除收藏",
+        "fav.no_messages": "暂无消息，连接后会自动拉取近期历史",
+        "pin.tag": "📌 当前开单",
+        "pin.stop_out": "已触发 Stop Out",
+        "pin.unpin": "取消当前置顶",
+        "add.title": "⭐ 添加收藏频道",
+        "add.channel_ph": "Channel ID（必填，纯数字）",
+        "add.label_ph": "备注名（可选）",
+        "add.cancel": "取消",
+        "add.ok": "添加",
+        "add.invalid": "请输入有效的 Channel ID（纯数字）",
+        # settings dialog
+        "settings.window_title": "Discord 频道监控配置",
+        "settings.title": "设置",
+        "settings.close": "关闭",
+        "settings.token_ph": "Discord User Token (需星河上宾权限)",
+        "settings.channels_ph": "Discord 频道 ID，逗号、空格或分号分隔",
+        "settings.filter_ph": "标的或关键词 (如 PLTR, META；留空显示全部)",
+        "settings.hours_check": "启用活跃/休眠时段（关闭 = 全天活跃）",
+        "settings.quiet_check": "休眠时段隐藏单独的新消息悬浮窗（仍保持连接并记录消息）",
+        "settings.toast_1": "1 分钟",
+        "settings.toast_3": "3 分钟（默认）",
+        "settings.toast_5": "5 分钟",
+        "settings.toast_15": "15 分钟",
+        "settings.toast_forever": "一直常驻",
+        "settings.toast_custom": "自定义（分钟）",
+        "settings.minutes_suffix": " 分钟",
+        "settings.to": "至",
+        "settings.et": "美东时间 ET",
+        "settings.dark_check": "深色模式（取消勾选为浅色模式）",
+        "settings.bg_pick": "选择本地图片",
+        "settings.bg_reset": "恢复默认",
+        "settings.bg_default": "默认（液态玻璃）",
+        "settings.bg_dialog": "选择背景图片",
+        "settings.bg_filter": "图片 (*.png *.jpg *.jpeg *.webp)",
+        "settings.auto_hide": "鼠标移开后自动收起为贴边条（默认关闭）",
+        "settings.dock_left": "屏幕左侧",
+        "settings.dock_right": "屏幕右侧",
+        "settings.row.token": "Discord Token:",
+        "settings.row.language": "界面语言:",
+        "settings.row.channels": "频道组 ID:",
+        "settings.row.filter": "标的/关键词:",
+        "settings.row.dock": "停靠边缘:",
+        "settings.row.schedule": "时段策略:",
+        "settings.row.hours": "活跃时段:",
+        "settings.row.quiet": "休眠提醒:",
+        "settings.row.toast": "悬浮停留时长:",
+        "settings.row.theme": "主题:",
+        "settings.row.accent": "主题色:",
+        "settings.row.icon": "应用图标:",
+        "settings.row.bg": "背景图片:",
+        "settings.row.overlay": "背景遮罩:",
+        "settings.row.auto_hide": "贴边隐藏:",
+        "settings.row.opacity": "窗口透明度:",
+        "settings.watch_title": "服务器 + 成员监控（每组独立；成员可填 User ID / 用户名 / 显示名，逗号分隔；频道留空=整个服务器）",
+        "settings.watch_count": "监控来源数量:",
+        "settings.member_ph": "成员 ID/用户名, 逗号分隔",
+        "settings.channel_opt_ph": "频道 ID (可选)",
+        "settings.fav_title": "⭐ 置顶/收藏频道（带单频道）— 开单消息自动高亮置顶，主面板 + 按钮添加的也在这里",
+        "settings.fav_count": "收藏频道数量:",
+        "settings.fav_channel_ph": "频道 ID",
+        "settings.fav_label_ph": "备注名（可选）",
+        "settings.hint": "💡 提示：所有来源共用一条监听连接。成员监控实时展示原文、发送者、服务器/频道、时间与附件；频道组按原文消息流展示。",
+        "settings.save": "保存生效",
+        "settings.cancel": "取消",
+        # accent presets / app icons
+        "accent.discord": "Discord 蓝紫",
+        "accent.aurora": "极光青蓝",
+        "accent.emerald": "翡翠绿",
+        "accent.twilight": "暮光紫",
+        "accent.rose": "玫瑰粉",
+        "accent.amber": "琥珀金",
+        "icon.01_pulse": "波形监控 Pulse",
+        "icon.02_radar": "雷达扫描 Radar",
+        "icon.03_hud": "视窗监控 HUD",
+        "icon.04_telemetry": "数据监视屏 Telemetry",
+        "icon.a_liquid_glass": "液态玻璃 Liquid Glass",
+        "icon.b_dark_titanium": "暗黑钛 Dark Titanium",
+        "icon.c_sapphire_lens": "蓝宝石镜头 Sapphire Lens",
+        "icon.d_frosted_ceramic": "磨砂陶瓷 Frosted Ceramic",
+    },
+    "en": {
+        "app.title": "Discord Monitor",
+        "tip.language": "Interface language",
+        "tip.theme": "Switch dark / light mode",
+        "tip.pin": "Pinned: stays expanded (default); unpinned: tucks into the screen edge when the mouse leaves",
+        "tip.clear": "Clear the message stream (messages stay until you click this)",
+        "tip.read": "Mark all messages as read (keeps every message)",
+        "tip.settings": "Settings",
+        "tip.minimize": "Minimize to the taskbar",
+        "tip.quit": "Quit (disconnect and exit)",
+        "recover.button": "Reconnect",
+        "recover.tip": "Restart the configured connection now; history backfill still respects the shared cooldown",
+        "filter.member": "Member:",
+        "filter.server": "Server:",
+        "filter.all": "All",
+        "status.starting": "Connecting...",
+        "status.listening": "Listening",
+        "status.quiet": "Quiet listening",
+        "status.halted": "Monitoring stopped",
+        "status.token_invalid": "Invalid token",
+        "status.waiting": "Waiting for network",
+        "status.reconnecting": "Reconnecting",
+        "status.connecting": "Connecting",
+        "status.backfill_paused": "Backfill paused",
+        "status.backfill_pending": "History pending",
+        "status.paused_tip": "Monitoring is paused — expand the panel to see why and reconnect",
+        "status.config_invalid": "Invalid token or watch settings",
+        "schedule.clock": "ET {time} {zone}",
+        "schedule.all_day": "Active all day | {clock}",
+        "schedule.active": "Active hours",
+        "schedule.quiet": "Quiet hours",
+        "raw.thread_error": "🔴 Monitoring stopped: connection thread error ({reason}). Click Reconnect",
+        "raw.off_hours": "Outside trading hours, monitoring is sleeping",
+        "raw.connecting": "Connecting to the Discord Gateway...",
+        "raw.server_reconnect": "Server requested a reconnect",
+        "raw.heartbeat": "🟡 Heartbeat not acknowledged, reconnecting...",
+        "raw.connected": "🟢 Connected, monitoring Discord channels live",
+        "raw.resumed": "🟢 Session resumed, monitoring Discord channels live",
+        "raw.reauth": "🟡 Re-authentication requested, reconnecting...",
+        "raw.session_invalid": "🟡 Session invalid, opening a new connection",
+        "raw.session_invalid2": "🟡 Session invalid, reconnecting",
+        "raw.no_socks": "🔴 Monitoring stopped: the proxy dependency python-socks is missing. Install it and rebuild the app",
+        "raw.gateway_http": "🔴 Monitoring stopped: Gateway HTTP {code}. Check your settings and save to retry",
+        "raw.gateway_code": "🔴 Monitoring stopped: Gateway {code}. Check your settings and save to retry",
+        "raw.network_wait": "🟡 Waiting for the network: {count} failures in a row ({reason}), retrying in 5 minutes",
+        "raw.disconnected": "🟡 Disconnected ({reason}), reconnecting in {delay}s ({count})",
+        "raw.backfill_429": "HTTP 429: backfill paused, progress kept, cooling down {delay} s",
+        "raw.backfill_denied": "History backfill HTTP {code}: automatic backfill stopped, please check permissions",
+        "raw.backfill_http": "History backfill HTTP {code}, progress kept",
+        "raw.backfill_paused_suffix": "; automatic backfill paused — check your settings and save to retry",
+        "card.group": "Channel group",
+        "card.server": "Server {id}",
+        "card.et_tip": "US Eastern {time} ({zone})",
+        "card.no_text": "(no text)",
+        "card.attachment": "sent an attachment",
+        "card.open_attachment": "Open the Discord attachment in the browser",
+        "card.link": "Chart / link",
+        "card.unknown_author": "Unknown author",
+        "card.file": "Attachment",
+        "toast.close": "Dismiss",
+        "img.default": "Image",
+        "img.click": "Click to view full size",
+        "img.failed": "Image failed to load, click to open in the browser",
+        "img.loading": "Loading image…",
+        "preview.open": "Open in browser",
+        "preview.copy": "Copy image",
+        "preview.copied": "Copied ✓",
+        "preview.close": "Close (Esc)",
+        "fav.title": "⭐ Favorite",
+        "fav.section.collapsed": "Collapse",
+        "fav.section.three": "3 ch.",
+        "fav.section.all": "All",
+        "fav.card.collapsed": "Collapse",
+        "fav.card.three": "3 msgs",
+        "fav.card.all": "All",
+        "fav.add_tip": "Add a favorite channel (Channel ID)",
+        "fav.empty_hint": "Click + on the right to add a signal channel ID; entry alerts are highlighted and pinned",
+        "fav.remove": "Remove favorite",
+        "fav.no_messages": "No messages yet; recent history loads once connected",
+        "pin.tag": "📌 Current entry",
+        "pin.stop_out": "Stop Out hit",
+        "pin.unpin": "Unpin this entry",
+        "add.title": "⭐ Add favorite channel",
+        "add.channel_ph": "Channel ID (required, digits only)",
+        "add.label_ph": "Label (optional)",
+        "add.cancel": "Cancel",
+        "add.ok": "Add",
+        "add.invalid": "Please enter a valid Channel ID (digits only)",
+        "settings.window_title": "Discord monitor settings",
+        "settings.title": "Settings",
+        "settings.close": "Close",
+        "settings.token_ph": "Discord User Token",
+        "settings.channels_ph": "Discord channel IDs, separated by commas, spaces or semicolons",
+        "settings.filter_ph": "Tickers or keywords (e.g. PLTR, META; empty shows everything)",
+        "settings.hours_check": "Use active / quiet hours (off = active all day)",
+        "settings.quiet_check": "Hide the separate new-message pop-up during quiet hours (still connected and recording)",
+        "settings.toast_1": "1 minute",
+        "settings.toast_3": "3 minutes (default)",
+        "settings.toast_5": "5 minutes",
+        "settings.toast_15": "15 minutes",
+        "settings.toast_forever": "Until closed",
+        "settings.toast_custom": "Custom (minutes)",
+        "settings.minutes_suffix": " min",
+        "settings.to": "to",
+        "settings.et": "US Eastern (ET)",
+        "settings.dark_check": "Dark mode (untick for light mode)",
+        "settings.bg_pick": "Choose image",
+        "settings.bg_reset": "Reset",
+        "settings.bg_default": "Default (liquid glass)",
+        "settings.bg_dialog": "Choose a background image",
+        "settings.bg_filter": "Images (*.png *.jpg *.jpeg *.webp)",
+        "settings.auto_hide": "Tuck into an edge tab when the mouse leaves (off by default)",
+        "settings.dock_left": "Left side of the screen",
+        "settings.dock_right": "Right side of the screen",
+        "settings.row.token": "Discord Token:",
+        "settings.row.language": "Language:",
+        "settings.row.channels": "Channel group IDs:",
+        "settings.row.filter": "Tickers / keywords:",
+        "settings.row.dock": "Dock edge:",
+        "settings.row.schedule": "Schedule:",
+        "settings.row.hours": "Active hours:",
+        "settings.row.quiet": "Quiet hours:",
+        "settings.row.toast": "Pop-up stay time:",
+        "settings.row.theme": "Theme:",
+        "settings.row.accent": "Accent color:",
+        "settings.row.icon": "App icon:",
+        "settings.row.bg": "Background image:",
+        "settings.row.overlay": "Background overlay:",
+        "settings.row.auto_hide": "Edge hide:",
+        "settings.row.opacity": "Window opacity:",
+        "settings.watch_title": "Server + member watches (each row is independent; members accept User ID / username / display name, comma separated; empty channel = whole server)",
+        "settings.watch_count": "Number of watches:",
+        "settings.member_ph": "Member IDs / usernames, comma separated",
+        "settings.channel_opt_ph": "Channel ID (optional)",
+        "settings.fav_title": "⭐ Favorite (signal) channels — entry alerts are highlighted and pinned; channels added with + on the main panel appear here too",
+        "settings.fav_count": "Number of favorites:",
+        "settings.fav_channel_ph": "Channel ID",
+        "settings.fav_label_ph": "Label (optional)",
+        "settings.hint": "💡 Tip: all sources share one connection. Member watches show the original text, sender, server / channel, time and attachments; channel groups show the raw message stream.",
+        "settings.save": "Save",
+        "settings.cancel": "Cancel",
+        "accent.discord": "Discord blurple",
+        "accent.aurora": "Aurora cyan",
+        "accent.emerald": "Emerald",
+        "accent.twilight": "Twilight violet",
+        "accent.rose": "Rose",
+        "accent.amber": "Amber gold",
+        "icon.01_pulse": "Pulse",
+        "icon.02_radar": "Radar",
+        "icon.03_hud": "HUD",
+        "icon.04_telemetry": "Telemetry",
+        "icon.a_liquid_glass": "Liquid Glass",
+        "icon.b_dark_titanium": "Dark Titanium",
+        "icon.c_sapphire_lens": "Sapphire Lens",
+        "icon.d_frosted_ceramic": "Frosted Ceramic",
+    },
+    "fr": {
+        "app.title": "Discord Monitor",
+        "tip.language": "Langue de l’interface",
+        "tip.theme": "Basculer mode sombre / clair",
+        "tip.pin": "Épinglé : reste déplié (par défaut) ; désépinglé : se range sur le bord quand la souris s’éloigne",
+        "tip.clear": "Vider le fil de messages (les messages restent jusqu’à ce clic)",
+        "tip.read": "Tout marquer comme lu (aucun message supprimé)",
+        "tip.settings": "Paramètres",
+        "tip.minimize": "Réduire dans la barre des tâches",
+        "tip.quit": "Quitter (déconnecter et fermer)",
+        "recover.button": "Reconnecter",
+        "recover.tip": "Relancer la connexion configurée ; le rattrapage de l’historique respecte toujours le délai partagé",
+        "filter.member": "Membre :",
+        "filter.server": "Serveur :",
+        "filter.all": "Tous",
+        "status.starting": "Connexion...",
+        "status.listening": "En écoute",
+        "status.quiet": "Écoute silencieuse",
+        "status.halted": "Surveillance arrêtée",
+        "status.token_invalid": "Token invalide",
+        "status.waiting": "Attente du réseau",
+        "status.reconnecting": "Reconnexion",
+        "status.connecting": "Connexion",
+        "status.backfill_paused": "Rattrapage en pause",
+        "status.backfill_pending": "Historique en attente",
+        "status.paused_tip": "Surveillance en pause — dépliez le panneau pour voir la cause et reconnecter",
+        "status.config_invalid": "Token ou configuration de surveillance invalide",
+        "schedule.clock": "ET {time} {zone}",
+        "schedule.all_day": "Actif toute la journée | {clock}",
+        "schedule.active": "Heures actives",
+        "schedule.quiet": "Heures calmes",
+        "raw.thread_error": "🔴 Surveillance arrêtée : erreur du fil de connexion ({reason}). Cliquez sur Reconnecter",
+        "raw.off_hours": "Hors séance, la surveillance est en veille",
+        "raw.connecting": "Connexion à la Gateway Discord...",
+        "raw.server_reconnect": "Le serveur demande une reconnexion",
+        "raw.heartbeat": "🟡 Heartbeat non confirmé, reconnexion...",
+        "raw.connected": "🟢 Connecté, surveillance des salons Discord en direct",
+        "raw.resumed": "🟢 Session reprise, surveillance des salons Discord en direct",
+        "raw.reauth": "🟡 Nouvelle authentification demandée, reconnexion...",
+        "raw.session_invalid": "🟡 Session invalide, nouvelle connexion",
+        "raw.session_invalid2": "🟡 Session invalide, reconnexion",
+        "raw.no_socks": "🔴 Surveillance arrêtée : la dépendance proxy python-socks manque. Installez-la et reconstruisez l’application",
+        "raw.gateway_http": "🔴 Surveillance arrêtée : Gateway HTTP {code}. Vérifiez les paramètres puis enregistrez pour réessayer",
+        "raw.gateway_code": "🔴 Surveillance arrêtée : Gateway {code}. Vérifiez les paramètres puis enregistrez pour réessayer",
+        "raw.network_wait": "🟡 Attente du réseau : {count} échecs d’affilée ({reason}), nouvel essai dans 5 minutes",
+        "raw.disconnected": "🟡 Déconnecté ({reason}), reconnexion dans {delay} s ({count})",
+        "raw.backfill_429": "HTTP 429 : rattrapage en pause, progression conservée, attente de {delay} s",
+        "raw.backfill_denied": "Rattrapage de l’historique HTTP {code} : arrêt automatique, vérifiez les permissions",
+        "raw.backfill_http": "Rattrapage de l’historique HTTP {code}, progression conservée",
+        "raw.backfill_paused_suffix": " ; rattrapage automatique en pause — vérifiez les paramètres puis enregistrez pour réessayer",
+        "card.group": "Groupe de salons",
+        "card.server": "Serveur {id}",
+        "card.et_tip": "Heure de l’Est (US) {time} ({zone})",
+        "card.no_text": "(sans texte)",
+        "card.attachment": "a envoyé une pièce jointe",
+        "card.open_attachment": "Ouvrir la pièce jointe Discord dans le navigateur",
+        "card.link": "Graphique / lien",
+        "card.unknown_author": "Auteur inconnu",
+        "card.file": "Pièce jointe",
+        "toast.close": "Fermer",
+        "img.default": "Image",
+        "img.click": "Cliquez pour agrandir",
+        "img.failed": "Échec du chargement, cliquez pour ouvrir dans le navigateur",
+        "img.loading": "Chargement de l’image…",
+        "preview.open": "Ouvrir dans le navigateur",
+        "preview.copy": "Copier l’image",
+        "preview.copied": "Copiée ✓",
+        "preview.close": "Fermer (Échap)",
+        "fav.title": "⭐ Favorite",
+        "fav.section.collapsed": "Replier",
+        "fav.section.three": "3 salons",
+        "fav.section.all": "Tous",
+        "fav.card.collapsed": "Replier",
+        "fav.card.three": "3 msg",
+        "fav.card.all": "Tous",
+        "fav.add_tip": "Ajouter un salon favori (Channel ID)",
+        "fav.empty_hint": "Cliquez sur + à droite pour ajouter un salon de signaux ; les entrées sont mises en évidence et épinglées",
+        "fav.remove": "Retirer des favoris",
+        "fav.no_messages": "Aucun message ; l’historique récent se charge après connexion",
+        "pin.tag": "📌 Entrée en cours",
+        "pin.stop_out": "Stop Out déclenché",
+        "pin.unpin": "Désépingler cette entrée",
+        "add.title": "⭐ Ajouter un salon favori",
+        "add.channel_ph": "Channel ID (obligatoire, chiffres uniquement)",
+        "add.label_ph": "Libellé (facultatif)",
+        "add.cancel": "Annuler",
+        "add.ok": "Ajouter",
+        "add.invalid": "Saisissez un Channel ID valide (chiffres uniquement)",
+        "settings.window_title": "Paramètres du moniteur Discord",
+        "settings.title": "Paramètres",
+        "settings.close": "Fermer",
+        "settings.token_ph": "Discord User Token",
+        "settings.channels_ph": "ID de salons Discord, séparés par virgules, espaces ou points-virgules",
+        "settings.filter_ph": "Tickers ou mots-clés (ex. PLTR, META ; vide = tout afficher)",
+        "settings.hours_check": "Activer les heures actives / calmes (désactivé = actif toute la journée)",
+        "settings.quiet_check": "Masquer la fenêtre de nouveau message pendant les heures calmes (connexion et enregistrement maintenus)",
+        "settings.toast_1": "1 minute",
+        "settings.toast_3": "3 minutes (par défaut)",
+        "settings.toast_5": "5 minutes",
+        "settings.toast_15": "15 minutes",
+        "settings.toast_forever": "Jusqu’à fermeture",
+        "settings.toast_custom": "Personnalisé (minutes)",
+        "settings.minutes_suffix": " min",
+        "settings.to": "à",
+        "settings.et": "Heure de l’Est (ET)",
+        "settings.dark_check": "Mode sombre (décocher pour le mode clair)",
+        "settings.bg_pick": "Choisir une image",
+        "settings.bg_reset": "Par défaut",
+        "settings.bg_default": "Par défaut (verre liquide)",
+        "settings.bg_dialog": "Choisir une image de fond",
+        "settings.bg_filter": "Images (*.png *.jpg *.jpeg *.webp)",
+        "settings.auto_hide": "Se ranger sur le bord quand la souris s’éloigne (désactivé par défaut)",
+        "settings.dock_left": "Côté gauche de l’écran",
+        "settings.dock_right": "Côté droit de l’écran",
+        "settings.row.token": "Discord Token :",
+        "settings.row.language": "Langue :",
+        "settings.row.channels": "ID des groupes de salons :",
+        "settings.row.filter": "Tickers / mots-clés :",
+        "settings.row.dock": "Bord d’ancrage :",
+        "settings.row.schedule": "Horaires :",
+        "settings.row.hours": "Heures actives :",
+        "settings.row.quiet": "Heures calmes :",
+        "settings.row.toast": "Durée d’affichage :",
+        "settings.row.theme": "Thème :",
+        "settings.row.accent": "Couleur d’accent :",
+        "settings.row.icon": "Icône de l’app :",
+        "settings.row.bg": "Image de fond :",
+        "settings.row.overlay": "Voile de fond :",
+        "settings.row.auto_hide": "Masquage au bord :",
+        "settings.row.opacity": "Opacité :",
+        "settings.watch_title": "Surveillance serveur + membres (chaque ligne est indépendante ; membres : User ID / nom d’utilisateur / nom affiché, séparés par des virgules ; salon vide = tout le serveur)",
+        "settings.watch_count": "Nombre de sources :",
+        "settings.member_ph": "ID / noms des membres, séparés par des virgules",
+        "settings.channel_opt_ph": "Channel ID (facultatif)",
+        "settings.fav_title": "⭐ Salons favoris (signaux) — les entrées sont mises en évidence et épinglées ; les salons ajoutés avec + apparaissent aussi ici",
+        "settings.fav_count": "Nombre de favoris :",
+        "settings.fav_channel_ph": "Channel ID",
+        "settings.fav_label_ph": "Libellé (facultatif)",
+        "settings.hint": "💡 Astuce : toutes les sources partagent une seule connexion. Les membres surveillés affichent le texte original, l’auteur, le serveur / salon, l’heure et les pièces jointes ; les groupes de salons affichent le fil brut.",
+        "settings.save": "Enregistrer",
+        "settings.cancel": "Annuler",
+        "accent.discord": "Blurple Discord",
+        "accent.aurora": "Cyan aurore",
+        "accent.emerald": "Émeraude",
+        "accent.twilight": "Violet crépuscule",
+        "accent.rose": "Rose",
+        "accent.amber": "Ambre doré",
+        "icon.01_pulse": "Pulse",
+        "icon.02_radar": "Radar",
+        "icon.03_hud": "HUD",
+        "icon.04_telemetry": "Télémétrie",
+        "icon.a_liquid_glass": "Verre liquide",
+        "icon.b_dark_titanium": "Titane sombre",
+        "icon.c_sapphire_lens": "Lentille saphir",
+        "icon.d_frosted_ceramic": "Céramique givrée",
+    },
+}
+
+_current = DEFAULT_LANGUAGE
+
+
+def normalize_language(code) -> str:
+    code = str(code or "").strip().lower()
+    return code if code in LANGUAGES else DEFAULT_LANGUAGE
+
+
+def language() -> str:
+    return _current
+
+
+def set_language(code) -> str:
+    """Switch the interface language; open windows are told through language_bus()."""
+    global _current
+    code = normalize_language(code)
+    changed = code != _current
+    _current = code
+    if changed and _bus is not None:
+        _bus.changed.emit(code)
+    return code
+
+
+def tr(key: str, **fields) -> str:
+    text = STRINGS[_current].get(key)
+    if text is None:
+        text = STRINGS[DEFAULT_LANGUAGE].get(key, key)
+    return text.format(**fields) if fields else text
+
+
+# ---- connection / backfill status lines -------------------------------------------------
+
+def _pattern(template: str) -> re.Pattern:
+    """Regex that matches a Chinese template with its {fields} as named groups."""
+    out, pos = [], 0
+    for m in re.finditer(r"\{(\w+)\}", template):
+        out.append(re.escape(template[pos:m.start()]))
+        out.append(f"(?P<{m.group(1)}>.*?)")
+        pos = m.end()
+    out.append(re.escape(template[pos:]))
+    return re.compile("^" + "".join(out) + "$", re.S)
+
+
+_RAW_KEYS = [k for k in STRINGS[DEFAULT_LANGUAGE] if k.startswith("raw.") and k != "raw.backfill_paused_suffix"]
+_RAW_PATTERNS = [(k, _pattern(STRINGS[DEFAULT_LANGUAGE][k])) for k in _RAW_KEYS]
+_FIXED_STATUS = {STRINGS[DEFAULT_LANGUAGE]["status.config_invalid"]: "status.config_invalid"}
+
+
+def translate_status(text: str) -> str:
+    """A status line from the listener / backfill (always produced in Chinese), rendered in the
+    current language. Unknown lines (e.g. raw exception text) are returned unchanged."""
+    text = str(text or "")
+    if _current == DEFAULT_LANGUAGE or not text:
+        return text
+    suffix = ""
+    zh_suffix = STRINGS[DEFAULT_LANGUAGE]["raw.backfill_paused_suffix"]
+    if text.endswith(zh_suffix):
+        text, suffix = text[:-len(zh_suffix)], tr("raw.backfill_paused_suffix")
+    if text in _FIXED_STATUS:
+        return tr(_FIXED_STATUS[text]) + suffix
+    for key, pattern in _RAW_PATTERNS:
+        m = pattern.match(text)
+        if m:
+            return tr(key, **m.groupdict()) + suffix
+    return text + suffix
+
+
+# ---- Qt notification -----------------------------------------------------------------------
+
+_bus = None
+
+
+def language_bus():
+    """QObject with `changed(str)`: emitted after set_language() switches the language."""
+    global _bus
+    if _bus is None:
+        from PyQt6.QtCore import QObject, pyqtSignal
+
+        class LanguageBus(QObject):
+            changed = pyqtSignal(str)
+
+        _bus = LanguageBus()
+    return _bus

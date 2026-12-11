@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from i18n import tr
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -45,7 +46,7 @@ def image_items(message: dict) -> list:
         key = cache_key(url)
         if url and key not in seen:
             seen.add(key)
-            items.append((url, label or "图片"))
+            items.append((url, label or ""))   # "" = unnamed; shown as tr("img.default")
 
     for att in (message or {}).get("attachments") or []:
         if is_image_attachment(att):
@@ -63,7 +64,7 @@ def image_items(message: dict) -> list:
 
 def other_attachments(message: dict) -> list:
     """[(url, filename)] of attachments that are not images (shown as file links)."""
-    return [(a.get("url") or a.get("proxy_url"), a.get("filename") or "附件")
+    return [(a.get("url") or a.get("proxy_url"), a.get("filename") or tr("card.file"))
             for a in (message or {}).get("attachments") or []
             if isinstance(a, dict) and (a.get("url") or a.get("proxy_url")) and not is_image_attachment(a)]
 

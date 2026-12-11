@@ -16,14 +16,14 @@ from PyQt6.QtWidgets import (
     QScrollArea, QFrame, QPushButton, QLineEdit, QDialog,
     QFormLayout, QGraphicsDropShadowEffect, QSlider, QCheckBox,
     QSizeGrip, QSizePolicy, QComboBox, QSpinBox, QTimeEdit, QFileDialog, QGridLayout,
-    QGraphicsView, QGraphicsScene, QGraphicsPixmapItem
+    QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QMenu
 )
-from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices
+from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices, QActionGroup
 
 from discord_listener import DiscordGatewayClient, extract_self_user, get_default_discord_token
 from market_timer import recent_trading_days
 from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
-from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_label, toasts_allowed
+from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_key, status_label, toasts_allowed
 from member_watch import DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
 from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
 from avatar_cache import AvatarDownloader, avatar_url
@@ -34,6 +34,8 @@ from glass import (ACCENTS, BRAND_A, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
+from i18n import (LANGUAGES, SHORT_NAMES, language, language_bus, normalize_language, set_language, tr,
+                  translate_status)
 from shortcut_icons import update_shortcut_icons_async
 import win_glass
 
@@ -41,11 +43,12 @@ CONFIG_PATH = os.path.expanduser("~/.dennis_tape_monitor_config.json")
 IMAGE_CACHE_DIR = IMAGE_DIR
 HISTORY_DB_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/history.sqlite3")
 NY_TZ = ZoneInfo("America/New_York")
-MIN_WINDOW_WIDTH = 410     # full "Discord Monitor" title + status dot + 7 header buttons (Segoe UI: ~409px)
+MIN_WINDOW_WIDTH = 440     # full "Discord Monitor" title / account name + 8 header buttons (Segoe UI: ~437px)
 MIN_WINDOW_HEIGHT = 360
-DEFAULT_WINDOW_SIZE = (420, 640)
+DEFAULT_WINDOW_SIZE = (440, 640)
 # Pop-up stay time: minutes; 0 = stays until closed (×).
-TOAST_DURATION_PRESETS = [(1, "1 分钟"), (3, "3 分钟（默认）"), (5, "5 分钟"), (15, "15 分钟"), (0, "一直常驻")]
+TOAST_DURATION_PRESETS = [(1, "settings.toast_1"), (3, "settings.toast_3"), (5, "settings.toast_5"),
+                          (15, "settings.toast_15"), (0, "settings.toast_forever")]   # (minutes, i18n key)
 DEFAULT_TOAST_MINUTES = 3
 
 
@@ -131,7 +134,7 @@ def custom_message_toast(message: dict, names=None) -> dict:
     if names is not None:
         where = (names.guild_label(guild_id) + " · " if guild_id else "") + names.channel_label(channel_id)
     else:
-        where = (f"服务器 {guild_id} · " if guild_id else "") + f"#{channel_id}"
+        where = (tr("card.server", id=guild_id) + " · " if guild_id else "") + f"#{channel_id}"
     content = str(message.get("content") or "").strip()
     if not content:
         for embed in message.get("embeds") or []:
@@ -145,7 +148,7 @@ def custom_message_toast(message: dict, names=None) -> dict:
         "channel_name": where,
         "accent": message.get("_accent") or "",
         "author_name": author_name,
-        "content": content or ("发送了附件" if message.get("attachments") else "（无正文）"),
+        "content": content or (tr("card.attachment") if message.get("attachments") else tr("card.no_text")),
         "attachments": message.get("attachments") or [],
         "timestamp": message.get("timestamp"),
     }
@@ -197,6 +200,7 @@ def load_config() -> dict:
         "app_icon": DEFAULT_ICON,
         "bg_image": "",
         "bg_overlay": 55,
+        "language": "zh",
         "favorite_channels": [],
         "favorite_slots": 5,
         "favorite_pins": {},
@@ -517,7 +521,7 @@ class EdgeResizeMixin:
 class SettingsDialog(EdgeResizeMixin, QDialog):
     def __init__(self, parent=None, config=None):
         super().__init__(parent)
-        self.setWindowTitle("Discord 频道监控配置")
+        self.setWindowTitle(tr("settings.window_title"))
         # Freely resizable (8 edges/corners); size remembered as settings_width/height.
         self._init_edge_resize()
         self.setMinimumSize(SETTINGS_MIN_SIZE[0], SETTINGS_MIN_SIZE[1])
@@ -540,9 +544,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         title_icon = QLabel()
         title_icon.setPixmap(app_icon_pixmap(40).scaled(20, 20, Qt.AspectRatioMode.KeepAspectRatio,
                                                         Qt.TransformationMode.SmoothTransformation))
-        title_label = QLabel("设置")
+        self.title_label = title_label = QLabel(tr("settings.title"))
         title_label.setStyleSheet(f"font-family: {UI_FONT_CSS}; font-size: 15px; font-weight: 600;")
-        self.close_button = close_button = GlassIconButton("close", "×", "关闭", theme=self.theme, size=24)
+        self.close_button = close_button = GlassIconButton("close", "×", tr("settings.close"), theme=self.theme, size=24)
         close_button.clicked.connect(self.reject)
         title_row.addWidget(title_icon)
         title_row.addWidget(title_label)
@@ -554,19 +558,19 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         form.setSpacing(12)
 
         self.token_input = QLineEdit(self.config.get("token", ""))
-        self.token_input.setPlaceholderText("Discord User Token (需星河上宾权限)")
+        self.token_input.setPlaceholderText(tr("settings.token_ph"))
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
 
 
         channel_ids = self.config.get("channel_ids") or self.config.get("additional_channels", "")
         self.channel_ids_input = QLineEdit(str(channel_ids))
-        self.channel_ids_input.setPlaceholderText("Discord 频道 ID，逗号、空格或分号分隔")
+        self.channel_ids_input.setPlaceholderText(tr("settings.channels_ph"))
 
         self.filter_input = QLineEdit(self.config.get("filter_keyword", ""))
-        self.filter_input.setPlaceholderText("标的或关键词 (如 PLTR, META；留空显示全部)")
+        self.filter_input.setPlaceholderText(tr("settings.filter_ph"))
 
         # Active / quiet hours (ET). The connection is never dropped; quiet hours only mute pop-ups.
-        self.active_hours_check = QCheckBox("启用活跃/休眠时段（关闭 = 全天活跃）")
+        self.active_hours_check = QCheckBox(tr("settings.hours_check"))
         self.active_hours_check.setChecked(bool(self.config.get("active_hours_enabled", True)))
         self.active_start_edit = QTimeEdit()
         self.active_end_edit = QTimeEdit()
@@ -576,17 +580,17 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             edit.setDisplayFormat("HH:mm")
             edit.setTime(QTime(t.hour, t.minute))
             edit.setFixedWidth(84)
-        self.quiet_hide_toast_check = QCheckBox("休眠时段隐藏单独的新消息悬浮窗（仍保持连接并记录消息）")
+        self.quiet_hide_toast_check = QCheckBox(tr("settings.quiet_check"))
         self.quiet_hide_toast_check.setChecked(bool(self.config.get("quiet_hide_toast", True)))
 
         # Pop-up stay time: presets, "一直常驻", or a custom number of minutes.
         self.toast_duration_combo = QComboBox()
-        for minutes, text in TOAST_DURATION_PRESETS:
-            self.toast_duration_combo.addItem(text, minutes)
-        self.toast_duration_combo.addItem("自定义（分钟）", "custom")
+        for minutes, key in TOAST_DURATION_PRESETS:
+            self.toast_duration_combo.addItem(tr(key), minutes)
+        self.toast_duration_combo.addItem(tr("settings.toast_custom"), "custom")
         self.toast_custom_spin = QSpinBox()
         self.toast_custom_spin.setRange(1, 1440)
-        self.toast_custom_spin.setSuffix(" 分钟")
+        self.toast_custom_spin.setSuffix(tr("settings.minutes_suffix"))
         self.toast_custom_spin.setFixedWidth(96)
         try:
             current = int(self.config.get("toast_duration", DEFAULT_TOAST_MINUTES))
@@ -608,9 +612,11 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         hours_row = QHBoxLayout()
         hours_row.setSpacing(6)
         hours_row.addWidget(self.active_start_edit)
-        hours_row.addWidget(QLabel("至"))
+        self.to_label = QLabel(tr("settings.to"))
+        self.et_label = QLabel(tr("settings.et"))
+        hours_row.addWidget(self.to_label)
         hours_row.addWidget(self.active_end_edit)
-        hours_row.addWidget(QLabel("美东时间 ET"))
+        hours_row.addWidget(self.et_label)
         hours_row.addStretch()
 
         def _sync_hours_enabled(on):
@@ -619,14 +625,14 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.active_hours_check.toggled.connect(_sync_hours_enabled)
         _sync_hours_enabled(self.active_hours_check.isChecked())
 
-        self.theme_check = QCheckBox("深色模式（取消勾选为浅色模式）")
+        self.theme_check = QCheckBox(tr("settings.dark_check"))
         self.theme_check.setChecked(self.config.get("theme", "dark") == "dark")
         self.theme_check.toggled.connect(lambda on: self.restyle("dark" if on else "light"))
 
         # Accent preset: previewed live in this dialog, reverted on cancel.
         self._original_accent = accent_key()
         self.accent_combo = QComboBox()
-        for key, (label, a, _b) in ACCENTS.items():
+        for key, (_label, a, _b) in ACCENTS.items():
             swatch = QPixmap(14, 14)
             swatch.fill(Qt.GlobalColor.transparent)
             sp = QPainter(swatch)
@@ -635,23 +641,23 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             sp.setBrush(QColor(a))
             sp.drawEllipse(1, 1, 12, 12)
             sp.end()
-            self.accent_combo.addItem(QIcon(swatch), label, key)
+            self.accent_combo.addItem(QIcon(swatch), tr(f"accent.{key}"), key)
         self.accent_combo.setCurrentIndex(max(0, self.accent_combo.findData(self.config.get("accent", DEFAULT_ACCENT))))
         self.accent_combo.currentIndexChanged.connect(self._preview_accent)
 
         self.icon_combo = QComboBox()
         self.icon_combo.setIconSize(QSize(24, 24))
-        for key, label in ICON_CHOICES.items():
-            self.icon_combo.addItem(QIcon(app_icon_pixmap(48, key)), label, key)
+        for key in ICON_CHOICES:
+            self.icon_combo.addItem(QIcon(app_icon_pixmap(48, key)), tr(f"icon.{key}"), key)
         self.icon_combo.setCurrentIndex(max(0, self.icon_combo.findData(self.config.get("app_icon", DEFAULT_ICON))))
 
         self.bg_image_path = str(self.config.get("bg_image") or "")
         self.bg_image_label = QLabel()
         self.bg_image_label.setMinimumWidth(120)
         self._update_bg_label()
-        bg_pick_btn = QPushButton("选择本地图片")
+        self.bg_pick_btn = bg_pick_btn = QPushButton(tr("settings.bg_pick"))
         bg_pick_btn.clicked.connect(self._pick_bg_image)
-        bg_reset_btn = QPushButton("恢复默认")
+        self.bg_reset_btn = bg_reset_btn = QPushButton(tr("settings.bg_reset"))
         bg_reset_btn.clicked.connect(self._reset_bg_image)
         self.bg_buttons = [bg_pick_btn, bg_reset_btn]
         bg_row = QHBoxLayout()
@@ -668,7 +674,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         overlay_row.addWidget(self.bg_overlay_slider)
         overlay_row.addWidget(self.bg_overlay_lbl)
 
-        self.auto_hide_check = QCheckBox("鼠标移开后自动收起为贴边条（默认关闭）")
+        self.auto_hide_check = QCheckBox(tr("settings.auto_hide"))
         self.auto_hide_check.setChecked(bool(self.config.get("auto_hide", False)))
 
         current_op = int(self.config.get("opacity", 0.92) * 100)
@@ -684,26 +690,30 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         op_layout.addWidget(self.opacity_val_lbl)
 
         self.dock_combo = QComboBox()
-        self.dock_combo.addItem("屏幕左侧 (与右侧期权大单呼应)", "left")
-        self.dock_combo.addItem("屏幕右侧", "right")
+        self.dock_combo.addItem(tr("settings.dock_left"), "left")
+        self.dock_combo.addItem(tr("settings.dock_right"), "right")
+
+        # Interface language: switches every open window live; Cancel restores the previous one.
+        self._original_language = language()
+        self.language_combo = QComboBox()
+        for code, name in LANGUAGES.items():
+            self.language_combo.addItem(name, code)
+        self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(language())))
+        self.language_combo.currentIndexChanged.connect(
+            lambda *_: set_language(self.language_combo.currentData()))
         cur_dock = self.config.get("dock_edge", "left")
         self.dock_combo.setCurrentIndex(0 if cur_dock == "left" else 1)
 
-        form.addRow("Discord Token:", self.token_input)
-        form.addRow("频道组 ID:", self.channel_ids_input)
-        form.addRow("标的/关键词:", self.filter_input)
-        form.addRow("停靠边缘:", self.dock_combo)
-        form.addRow("时段策略:", self.active_hours_check)
-        form.addRow("活跃时段:", hours_row)
-        form.addRow("休眠提醒:", self.quiet_hide_toast_check)
-        form.addRow("悬浮停留时长:", toast_row)
-        form.addRow("主题:", self.theme_check)
-        form.addRow("主题色:", self.accent_combo)
-        form.addRow("应用图标:", self.icon_combo)
-        form.addRow("背景图片:", bg_row)
-        form.addRow("背景遮罩:", overlay_row)
-        form.addRow("贴边隐藏:", self.auto_hide_check)
-        form.addRow("窗口透明度:", op_layout)
+        self.row_labels = {}
+        for key, field in (("token", self.token_input), ("language", self.language_combo),
+                           ("channels", self.channel_ids_input), ("filter", self.filter_input),
+                           ("dock", self.dock_combo), ("schedule", self.active_hours_check),
+                           ("hours", hours_row), ("quiet", self.quiet_hide_toast_check),
+                           ("toast", toast_row), ("theme", self.theme_check), ("accent", self.accent_combo),
+                           ("icon", self.icon_combo), ("bg", bg_row), ("overlay", overlay_row),
+                           ("auto_hide", self.auto_hide_check), ("opacity", op_layout)):
+            label = self.row_labels[key] = QLabel(tr(f"settings.row.{key}"))
+            form.addRow(label, field)
 
         body = QWidget()
         body.setObjectName("SettingsBody")
@@ -725,12 +735,13 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         watch_layout = QVBoxLayout(watch_box)
         watch_layout.setContentsMargins(14, 12, 14, 12)
         watch_layout.setSpacing(8)
-        watch_title = QLabel("服务器 + 成员监控（每组独立；成员可填 User ID / 用户名 / 显示名，逗号分隔；频道留空=整个服务器）")
+        self.watch_title = watch_title = QLabel(tr("settings.watch_title"))
         watch_title.setWordWrap(True)
         watch_title.setStyleSheet("font-weight: 600;")
         watch_layout.addWidget(watch_title)
         count_row = QHBoxLayout()
-        count_row.addWidget(QLabel("监控来源数量:"))
+        self.watch_count_label = QLabel(tr("settings.watch_count"))
+        count_row.addWidget(self.watch_count_label)
         self.watch_count_spin = QSpinBox()
         self.watch_count_spin.setRange(1, MAX_SLOT_COUNT)
         initial_watches = normalize_watches(self.config.get("member_watches"), 1)
@@ -770,12 +781,13 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         fav_layout = QVBoxLayout(fav_box)
         fav_layout.setContentsMargins(14, 12, 14, 12)
         fav_layout.setSpacing(8)
-        fav_title = QLabel("⭐ 置顶/收藏频道（带单频道）— 开单消息自动高亮置顶，主面板 + 按钮添加的也在这里")
+        self.fav_title = fav_title = QLabel(tr("settings.fav_title"))
         fav_title.setWordWrap(True)
         fav_title.setStyleSheet("font-weight: 600;")
         fav_layout.addWidget(fav_title)
         fav_count_row = QHBoxLayout()
-        fav_count_row.addWidget(QLabel("收藏频道数量:"))
+        self.fav_count_label = QLabel(tr("settings.fav_count"))
+        fav_count_row.addWidget(self.fav_count_label)
         self._initial_favorites = normalize_favorites(self.config.get("favorite_channels"),
                                                       self.config.get("alert_channel_ids", ""))
         self.fav_count_spin = QSpinBox()
@@ -803,19 +815,19 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.set_fav_row_count(self.fav_count_spin.value())
         body_layout.addWidget(fav_box)
 
-        self.hint = hint = QLabel("💡 提示：所有来源共用一条监听连接。成员监控实时展示原文、发送者、服务器/频道、时间与附件；频道组按原文消息流展示。")
+        self.hint = hint = QLabel(tr("settings.hint"))
         hint.setStyleSheet(f"color: {pal(self.theme)['muted']}; font-size: 11px;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
         btn_box = QHBoxLayout()
         btn_box.setSpacing(10)
-        self.save_btn = save_btn = QPushButton("保存生效")
+        self.save_btn = save_btn = QPushButton(tr("settings.save"))
         save_btn.setStyleSheet(capsule_button_qss(self.theme, primary=True))
         save_btn.setDefault(True)
         save_btn.clicked.connect(self.accept)
 
-        self.cancel_btn = cancel_btn = QPushButton("取消")
+        self.cancel_btn = cancel_btn = QPushButton(tr("settings.cancel"))
         cancel_btn.setStyleSheet(capsule_button_qss(self.theme))
         cancel_btn.clicked.connect(self.reject)
 
@@ -827,6 +839,53 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.resize(*settings_size_from_config(self.config))
         # The main window may switch theme while the dialog is open.
         theme_bus().changed.connect(self._external_theme)
+        language_bus().changed.connect(self.retranslate)
+
+    def retranslate(self, *_):
+        """Re-label everything in the current language (typed values are kept)."""
+        self.setWindowTitle(tr("settings.window_title"))
+        self.title_label.setText(tr("settings.title"))
+        self.close_button.setToolTip(tr("settings.close"))
+        self.token_input.setPlaceholderText(tr("settings.token_ph"))
+        self.channel_ids_input.setPlaceholderText(tr("settings.channels_ph"))
+        self.filter_input.setPlaceholderText(tr("settings.filter_ph"))
+        self.active_hours_check.setText(tr("settings.hours_check"))
+        self.quiet_hide_toast_check.setText(tr("settings.quiet_check"))
+        for i, (_minutes, key) in enumerate(TOAST_DURATION_PRESETS):
+            self.toast_duration_combo.setItemText(i, tr(key))
+        self.toast_duration_combo.setItemText(len(TOAST_DURATION_PRESETS), tr("settings.toast_custom"))
+        self.toast_custom_spin.setSuffix(tr("settings.minutes_suffix"))
+        self.to_label.setText(tr("settings.to"))
+        self.et_label.setText(tr("settings.et"))
+        self.theme_check.setText(tr("settings.dark_check"))
+        for i in range(self.accent_combo.count()):
+            self.accent_combo.setItemText(i, tr(f"accent.{self.accent_combo.itemData(i)}"))
+        for i in range(self.icon_combo.count()):
+            self.icon_combo.setItemText(i, tr(f"icon.{self.icon_combo.itemData(i)}"))
+        self.bg_pick_btn.setText(tr("settings.bg_pick"))
+        self.bg_reset_btn.setText(tr("settings.bg_reset"))
+        self._update_bg_label()
+        self.auto_hide_check.setText(tr("settings.auto_hide"))
+        self.dock_combo.setItemText(0, tr("settings.dock_left"))
+        self.dock_combo.setItemText(1, tr("settings.dock_right"))
+        self.language_combo.blockSignals(True)
+        self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(language())))
+        self.language_combo.blockSignals(False)
+        for key, label in self.row_labels.items():
+            label.setText(tr(f"settings.row.{key}"))
+        self.watch_title.setText(tr("settings.watch_title"))
+        self.watch_count_label.setText(tr("settings.watch_count"))
+        for (_w, _g, members, channel) in self.watch_rows:
+            members.setPlaceholderText(tr("settings.member_ph"))
+            channel.setPlaceholderText(tr("settings.channel_opt_ph"))
+        self.fav_title.setText(tr("settings.fav_title"))
+        self.fav_count_label.setText(tr("settings.fav_count"))
+        for (_w, channel, label) in self.fav_rows:
+            channel.setPlaceholderText(tr("settings.fav_channel_ph"))
+            label.setPlaceholderText(tr("settings.fav_label_ph"))
+        self.hint.setText(tr("settings.hint"))
+        self.save_btn.setText(tr("settings.save"))
+        self.cancel_btn.setText(tr("settings.cancel"))
 
     def _external_theme(self, theme):
         self.theme_check.blockSignals(True)
@@ -859,16 +918,17 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
 
     def reject(self):
         set_accent(self._original_accent)
+        set_language(self._original_language)
         super().reject()
 
     def _update_bg_label(self):
         path = self.bg_image_path
-        self.bg_image_label.setText(os.path.basename(path) if path else "默认（液态玻璃）")
+        self.bg_image_label.setText(os.path.basename(path) if path else tr("settings.bg_default"))
         self.bg_image_label.setToolTip(path)
 
     def _pick_bg_image(self):
         start = os.path.dirname(self.bg_image_path) if self.bg_image_path else os.path.expanduser("~/Pictures")
-        path, _ = QFileDialog.getOpenFileName(self, "选择背景图片", start, "图片 (*.png *.jpg *.jpeg *.webp)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("settings.bg_dialog"), start, tr("settings.bg_filter"))
         if path:
             self.bg_image_path = path
             self._update_bg_label()
@@ -888,9 +948,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         guild = QLineEdit(watch["guild_id"])
         guild.setPlaceholderText("Server ID")
         members = QLineEdit(watch["members"])
-        members.setPlaceholderText("成员 ID/用户名, 逗号分隔")
+        members.setPlaceholderText(tr("settings.member_ph"))
         channel = QLineEdit(watch["channel_id"])
-        channel.setPlaceholderText("频道 ID (可选)")
+        channel.setPlaceholderText(tr("settings.channel_opt_ph"))
         row.addWidget(num)
         row.addWidget(guild, 3)
         row.addWidget(members, 4)
@@ -914,9 +974,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         num = QLabel(f"{index + 1}.")
         num.setFixedWidth(20)
         channel = QLineEdit(fav["channel_id"])
-        channel.setPlaceholderText("频道 ID")
+        channel.setPlaceholderText(tr("settings.fav_channel_ph"))
         label = QLineEdit(fav["label"])
-        label.setPlaceholderText("备注名（可选）")
+        label.setPlaceholderText(tr("settings.fav_label_ph"))
         row.addWidget(num)
         row.addWidget(channel, 3)
         row.addWidget(label, 2)
@@ -955,6 +1015,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             "additional_channels": self.channel_ids_input.text().strip(),
             "filter_keyword": self.filter_input.text().strip(),
             "dock_edge": self.dock_combo.currentData(),
+            "language": self.language_combo.currentData(),
                 "active_hours_enabled": self.active_hours_check.isChecked(),
             "active_start": self.active_start_edit.time().toString("HH:mm"),
             "active_end": self.active_end_edit.time().toString("HH:mm"),
@@ -1217,14 +1278,14 @@ class DiscordMessageCard(GlassFrame):
         author_label.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent; border: none;")
         header.addWidget(author_label, 0)
         if self.source != "MEMBER":
-            badge = QLabel("频道组")
+            badge = QLabel(tr("card.group"))
             badge.setStyleSheet(f"color: {muted_color}; font-size: 9px; font-weight: 700; background: transparent; border: none;")
             header.addWidget(badge, 0)
 
         if names is not None:
             where = (names.guild_label(self.guild_id) + " · " if self.guild_id else "") + names.channel_label(self.channel_id)
         else:
-            where = (f"服务器 {self.guild_id} · " if self.guild_id else "") + f"#{self.channel_id}"
+            where = (tr("card.server", id=self.guild_id) + " · " if self.guild_id else "") + f"#{self.channel_id}"
         self.guild_icon_label = None
         if self.guild_id:
             self.guild_icon_label = QLabel()
@@ -1243,7 +1304,7 @@ class DiscordMessageCard(GlassFrame):
         time_label = QLabel(ts["et_compact"])
         time_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        time_label.setToolTip(f"美东时间 {ts['et_full']} ({ts['et_zone']})")
+        time_label.setToolTip(tr("card.et_tip", time=ts['et_full'], zone=ts['et_zone']))
         time_label.setStyleSheet(f"color: {muted_color}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent; border: none;")
         header.addWidget(time_label, 0)
         self._layout.addLayout(header)
@@ -1268,7 +1329,7 @@ class DiscordMessageCard(GlassFrame):
             if embed_text and embed_text not in text_parts:
                 text_parts.append(embed_text)
         if not text_parts:
-            text_parts.append("（无正文）" if not self.message.get("attachments") else "发送了附件")
+            text_parts.append(tr("card.no_text") if not self.message.get("attachments") else tr("card.attachment"))
 
         body = QLabel("\n\n".join(text_parts))
         body.setTextFormat(Qt.TextFormat.PlainText)
@@ -1287,7 +1348,7 @@ class DiscordMessageCard(GlassFrame):
             if url:
                 link = QPushButton(f"📎 {filename}")
                 link.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-                link.setToolTip("在浏览器中打开 Discord 附件")
+                link.setToolTip(tr("card.open_attachment"))
                 link.setStyleSheet(f"text-align: left; color: {'#A5B4FC' if is_dark else '#4338CA'}; background: {glass_rgba(accent, 0.12)};"
                                    f" border: 1px solid {glass_rgba(accent, 0.30)}; border-radius: 10px; padding: 3px 10px; font-size: 11px;")
                 link.clicked.connect(lambda _, target=url: QDesktopServices.openUrl(QUrl(target)))
@@ -1317,7 +1378,7 @@ def _attachment_links(message: dict, color: str) -> str:
         links.append(f'<a href="{html.escape(url)}" style="color:{color}; text-decoration:none;">📎 {html.escape(filename)}</a>')
     for emb in message.get("embeds") or []:
         if emb.get("url") and not emb.get("image"):
-            name = html.escape(emb.get("title") or "Chart / 链接")
+            name = html.escape(emb.get("title") or tr("card.link"))
             links.append(f'<a href="{html.escape(emb["url"])}" style="color:{color}; text-decoration:none;">🔗 {name}</a>')
     return "&nbsp;&nbsp;".join(links)
 
@@ -1337,13 +1398,12 @@ class ImageThumb(QLabel):
     cache = None          # ImageCache, set by the main window
     registry = {}         # url -> WeakSet of thumbs waiting for / showing that image
 
-    def __init__(self, url, label="图片", max_width=260, theme="dark", parent=None):
+    def __init__(self, url, label="", max_width=260, theme="dark", parent=None):
         super().__init__(parent)
-        self.url, self.label_text, self.max_width, self.theme = url, label, max_width, theme
+        self.url, self.label, self.max_width, self.theme = url, label, max_width, theme
         self.state = "loading"
         self.pixmap_full = QPixmap()
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.setToolTip(f"{label}\n点击查看大图")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ImageThumb.registry.setdefault(url, weakref.WeakSet()).add(self)
         self.refresh()
@@ -1364,7 +1424,12 @@ class ImageThumb(QLabel):
         if not live:
             cls.registry.pop(url, None)
 
+    @property
+    def label_text(self) -> str:
+        return self.label or tr("img.default")
+
     def refresh(self, failed=False):
+        self.setToolTip(f"{self.label_text}\n{tr('img.click')}")
         path = ImageThumb.cache.path(self.url) if ImageThumb.cache is not None else None
         pixmap = QPixmap(str(path)) if path else QPixmap()
         if not pixmap.isNull():
@@ -1391,13 +1456,13 @@ class ImageThumb(QLabel):
             self.state = "failed"
             self.setPixmap(QPixmap())
             self.setText(f"🖼 {self.label_text}")
-            self.setToolTip(f"{self.label_text}\n图片加载失败，点击在浏览器打开")
+            self.setToolTip(f"{self.label_text}\n{tr('img.failed')}")
             self.setMinimumSize(0, 0)
             self.setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX)
             self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         else:
             self.state = "loading"
-            self.setText("图片加载中…")
+            self.setText(tr("img.loading"))
             self.setFixedSize(min(self.max_width, 200), 96)
         self.set_theme(self.theme)
 
@@ -1448,6 +1513,8 @@ class ThumbStrip(QWidget):
 
     def set_theme(self, theme):
         for thumb in self.thumbs:
+            if thumb.state != "ready":
+                thumb.refresh(failed=thumb.state == "failed")   # re-label in the current language
             thumb.set_theme(theme)
 
 
@@ -1489,7 +1556,8 @@ class ImagePreviewDialog(QDialog):
     "在浏览器打开" and "复制图片"; follows dark/light."""
     RADIUS = 14.0
 
-    def __init__(self, pixmap, url="", title="图片", theme="dark", parent=None):
+    def __init__(self, pixmap, url="", title="", theme="dark", parent=None):
+        title = title or tr("img.default")
         super().__init__(parent)
         self.url, self.theme = url, theme
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
@@ -1502,11 +1570,11 @@ class ImagePreviewDialog(QDialog):
         layout.setSpacing(8)
         bar = QHBoxLayout()
         self.title_label = ElidedLabel(title, min_chars=6)
-        self.open_btn = QPushButton("在浏览器打开")
+        self.open_btn = QPushButton(tr("preview.open"))
         self.open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.url)))
-        self.copy_btn = QPushButton("复制图片")
+        self.copy_btn = QPushButton(tr("preview.copy"))
         self.copy_btn.clicked.connect(self.copy_image)
-        self.close_button = GlassIconButton("close", "×", "关闭 (Esc)", theme=theme, size=24)
+        self.close_button = GlassIconButton("close", "×", tr("preview.close"), theme=theme, size=24)
         self.close_button.clicked.connect(self.close)
         bar.addWidget(self.title_label, 1)
         bar.addWidget(self.open_btn)
@@ -1524,10 +1592,18 @@ class ImagePreviewDialog(QDialog):
         self.move(geo.center().x() - w // 2, geo.center().y() - h // 2)
         self.set_theme(theme)
         theme_bus().changed.connect(self.set_theme)
+        language_bus().changed.connect(self.retranslate)
+        self._copied = False
+
+    def retranslate(self, *_):
+        self.open_btn.setText(tr("preview.open"))
+        self.copy_btn.setText(tr("preview.copied") if self._copied else tr("preview.copy"))
+        self.close_button.setToolTip(tr("preview.close"))
 
     def copy_image(self):
         QApplication.clipboard().setPixmap(self.pixmap)
-        self.copy_btn.setText("已复制 ✓")
+        self._copied = True
+        self.copy_btn.setText(tr("preview.copied"))
 
     def set_theme(self, theme):
         self.theme = theme
@@ -1665,11 +1741,11 @@ class PinnedEntryBar(QFrame):
         layout.setSpacing(3)
         head = QHBoxLayout()
         head.setSpacing(6)
-        self.tag = _label("📌 当前开单")
+        self.tag = _label(tr("pin.tag"))
         self.meta = ElidedLabel(min_chars=8)
-        self.status_tag = _label("已触发 Stop Out")
+        self.status_tag = _label(tr("pin.stop_out"))
         self.status_tag.hide()
-        self.close_button = GlassIconButton("close", "×", "取消当前置顶", theme=theme, size=18)
+        self.close_button = GlassIconButton("close", "×", tr("pin.unpin"), theme=theme, size=18)
         if on_unpin:
             self.close_button.clicked.connect(on_unpin)
         head.addWidget(self.tag, 0)
@@ -1710,6 +1786,9 @@ class PinnedEntryBar(QFrame):
     def set_theme(self, theme):
         self.theme = theme
         self.close_button.set_theme(theme)
+        self.tag.setText(tr("pin.tag"))
+        self.status_tag.setText(tr("pin.stop_out"))
+        self.close_button.setToolTip(tr("pin.unpin"))
         p = pal(theme)
         a = accent_colors()[0]
         self.tag.setStyleSheet(f"color: #FFFFFF; background: {a}; border-radius: 8px; padding: 1px 7px;"
@@ -1755,8 +1834,8 @@ class PinnedEntryBar(QFrame):
 
 
 class ViewModeSwitch(QFrame):
-    """Compact capsule segmented control: 折叠 | 3条 | 全部."""
-    LABELS = {"collapsed": "折叠", "three": "3条", "all": "全部"}
+    """Compact capsule segmented control: 折叠 | 3条 | 全部 (labels are i18n keys)."""
+    LABELS = {"collapsed": "fav.card.collapsed", "three": "fav.card.three", "all": "fav.card.all"}
 
     def __init__(self, mode="three", theme="dark", on_change=None, parent=None, labels=None):
         super().__init__(parent)
@@ -1769,8 +1848,9 @@ class ViewModeSwitch(QFrame):
         row.setContentsMargins(2, 2, 2, 2)
         row.setSpacing(0)
         self.buttons = {}
-        for key, text in self.labels.items():
-            btn = QPushButton(text)
+        self.total = 0
+        for key, text_key in self.labels.items():
+            btn = QPushButton(tr(text_key))
             btn.setCheckable(True)
             btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             btn.clicked.connect(lambda _=False, k=key: self.select(k))
@@ -1786,11 +1866,15 @@ class ViewModeSwitch(QFrame):
             self.on_change(mode)
 
     def set_count(self, total):
-        base = self.labels["all"]
+        self.total = total
+        base = tr(self.labels["all"])
         self.buttons["all"].setText(f"{base} {total}" if total else base)
 
     def set_theme(self, theme):
         self.theme = theme
+        for key, btn in self.buttons.items():
+            btn.setText(tr(self.labels[key]))
+        self.set_count(self.total)
         p = pal(theme)
         a = accent_colors()[0]
         self.setStyleSheet(
@@ -1823,7 +1907,7 @@ class FavoriteChannelCard(GlassFrame):
         self.icon_label.setFixedSize(16, 16)
         self.title = ElidedLabel(min_chars=8)
         self.mode_switch = ViewModeSwitch(mode, theme, on_change=self.set_mode)
-        self.remove_button = GlassIconButton("close", "×", "移除收藏", theme=theme, size=20)
+        self.remove_button = GlassIconButton("close", "×", tr("fav.remove"), theme=theme, size=20)
         if on_remove:
             self.remove_button.clicked.connect(lambda: on_remove(self.channel_id))
         head.addWidget(self.icon_label, 0)
@@ -1850,7 +1934,7 @@ class FavoriteChannelCard(GlassFrame):
         self.all_scroll.setWidget(self.all_box)
         self.all_scroll.hide()
         layout.addWidget(self.all_scroll)
-        self.empty_label = _label("暂无消息，连接后会自动拉取近期历史", wrap=True)
+        self.empty_label = _label(tr("fav.no_messages"), wrap=True)
         layout.addWidget(self.empty_label)
         self.set_theme(theme)
 
@@ -1917,6 +2001,8 @@ class FavoriteChannelCard(GlassFrame):
         self.accent = accent_colors()[0]
         p = pal(theme)
         self.remove_button.set_theme(theme)
+        self.remove_button.setToolTip(tr("fav.remove"))
+        self.empty_label.setText(tr("fav.no_messages"))
         self.mode_switch.set_theme(theme)
         self.title.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent;")
         self.empty_label.setStyleSheet(f"color: {p['subtle']}; font-size: 11px; background: transparent;")
@@ -1934,7 +2020,7 @@ class FavoritesSection(QFrame):
     """「⭐ Favorite」: header with the global 折叠 / 3个 / 全部 switch and +, then one glass
     card per favourite channel. Vertically it is exactly as tall as its content (never
     stretched); the cards sit directly under the header, top-aligned."""
-    SECTION_LABELS = {"collapsed": "折叠", "three": "3个", "all": "全部"}
+    SECTION_LABELS = {"collapsed": "fav.section.collapsed", "three": "fav.section.three", "all": "fav.section.all"}
     SHOWN_IN_THREE = 3
 
     def __init__(self, theme="dark", parent=None, on_add=None, mode="all", on_mode=None):
@@ -1951,9 +2037,9 @@ class FavoritesSection(QFrame):
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         head = QHBoxLayout()
         head.setSpacing(6)
-        self.title = _label("⭐ Favorite")
+        self.title = _label(tr("fav.title"))
         self.mode_switch = ViewModeSwitch(self.mode, theme, on_change=self.set_mode, labels=self.SECTION_LABELS)
-        self.add_button = GlassIconButton("plus", "+", "添加收藏频道（Channel ID）", theme=theme, size=22)
+        self.add_button = GlassIconButton("plus", "+", tr("fav.add_tip"), theme=theme, size=22)
         if on_add:
             self.add_button.clicked.connect(on_add)
         head.addWidget(self.title, 0)
@@ -1961,7 +2047,7 @@ class FavoritesSection(QFrame):
         head.addWidget(self.mode_switch, 0)
         head.addWidget(self.add_button, 0)
         layout.addLayout(head)
-        self.empty_hint = _label("点击右侧 + 添加带单频道 ID，开单消息会自动高亮置顶", wrap=True)
+        self.empty_hint = _label(tr("fav.empty_hint"), wrap=True)
         layout.addWidget(self.empty_hint)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -2057,6 +2143,9 @@ class FavoritesSection(QFrame):
         self.title.setStyleSheet(f"color: {a if theme == 'dark' else QColor(a).darker(120).name()};"
                                  f" font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent;")
         self.empty_hint.setStyleSheet(f"color: {p['subtle']}; font-size: 11px; background: transparent;")
+        self.title.setText(tr("fav.title"))
+        self.empty_hint.setText(tr("fav.empty_hint"))
+        self.add_button.setToolTip(tr("fav.add_tip"))
         self.add_button.set_theme(theme)
         self.mode_switch.set_theme(theme)
         self.scroll.setStyleSheet(scrollbar_qss(theme))
@@ -2078,28 +2167,37 @@ class AddFavoriteDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 16)
         layout.setSpacing(10)
-        self.title = QLabel("⭐ 添加收藏频道")
+        self.title = QLabel()
         layout.addWidget(self.title)
         self.channel_input = QLineEdit()
-        self.channel_input.setPlaceholderText("Channel ID（必填，纯数字）")
         self.label_input = QLineEdit()
-        self.label_input.setPlaceholderText("备注名（可选）")
         self.error = QLabel("")
         layout.addWidget(self.channel_input)
         layout.addWidget(self.label_input)
         layout.addWidget(self.error)
         row = QHBoxLayout()
         row.addStretch()
-        self.cancel_btn = QPushButton("取消")
+        self.cancel_btn = QPushButton()
         self.cancel_btn.clicked.connect(self.reject)
-        self.ok_btn = QPushButton("添加")
+        self.ok_btn = QPushButton()
         self.ok_btn.setDefault(True)
         self.ok_btn.clicked.connect(self.try_accept)
         row.addWidget(self.cancel_btn)
         row.addWidget(self.ok_btn)
         layout.addLayout(row)
+        self._invalid = False
+        self.retranslate()
         self.set_theme(theme)
         theme_bus().changed.connect(self.set_theme)
+        language_bus().changed.connect(self.retranslate)
+
+    def retranslate(self, *_):
+        self.title.setText(tr("add.title"))
+        self.channel_input.setPlaceholderText(tr("add.channel_ph"))
+        self.label_input.setPlaceholderText(tr("add.label_ph"))
+        self.cancel_btn.setText(tr("add.cancel"))
+        self.ok_btn.setText(tr("add.ok"))
+        self.error.setText(tr("add.invalid") if self._invalid else "")
 
     def set_theme(self, theme):
         self.theme = theme
@@ -2118,7 +2216,8 @@ class AddFavoriteDialog(QDialog):
     def try_accept(self):
         from favorites import valid_channel_id
         if not valid_channel_id(self.values()[0]):
-            self.error.setText("请输入有效的 Channel ID（纯数字）")
+            self._invalid = True
+            self.error.setText(tr("add.invalid"))
             return
         self.accept()
 
@@ -2164,8 +2263,9 @@ class MessageToast(QWidget):
         layout.setSpacing(4)
 
         snippet = (parsed.get("content") or "").replace("\n", " ").strip()
-        if not snippet and parsed.get("attachments"):
-            snippet = "发送了附件"
+        self._attachment_only = not snippet and bool(parsed.get("attachments"))
+        if self._attachment_only:
+            snippet = tr("card.attachment")
         if len(snippet) > 60:
             snippet = snippet[:60] + "…"
         ts = format_card_timestamps(parsed.get("timestamp") or time_str)
@@ -2179,13 +2279,13 @@ class MessageToast(QWidget):
         self.time_label = time_label = QLabel(ts["et_compact"])
         time_label.setStyleSheet(f"color: {p['muted']}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent;")
         row1.addWidget(time_label)
-        self.close_button = GlassIconButton("close", "×", "关闭提示", theme=self.theme, size=20)
+        self.close_button = GlassIconButton("close", "×", tr("toast.close"), theme=self.theme, size=20)
         self.close_button.clicked.connect(self.close)
         row1.addWidget(self.close_button)
         layout.addLayout(row1)
 
         row2 = QHBoxLayout()
-        self.author_label = author = QLabel(parsed.get("author_name") or "未知作者")
+        self.author_label = author = QLabel(parsed.get("author_name") or tr("card.unknown_author"))
         author.setTextFormat(Qt.TextFormat.PlainText)
         accent = QColor(parsed.get("accent") or accent_colors()[0])
         name_color = accent.lighter(135).name() if self.theme == "dark" else accent.darker(125).name()
@@ -2201,9 +2301,18 @@ class MessageToast(QWidget):
         self.setFixedSize(372, 76)
         self.position_near_parent()
         theme_bus().changed.connect(self.apply_theme)
+        language_bus().changed.connect(self.retranslate)
         self.hide_timer = QTimer(self)
         self.hide_timer.setSingleShot(True)
         self.hide_timer.timeout.connect(self.close)
+
+    def retranslate(self, *_):
+        """Only the pop-up's own labels change; the Discord message text stays as written."""
+        self.close_button.setToolTip(tr("toast.close"))
+        if self._attachment_only:
+            self.preview_label.setText(tr("card.attachment"))
+        if not self.parsed.get("author_name"):
+            self.author_label.setText(tr("card.unknown_author"))
 
     def restart_countdown(self, ms: int):
         """Auto-hide after ms (restarted by every new message); 0 = stay until ×."""
@@ -2263,6 +2372,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def __init__(self):
         super().__init__()
         self.config = load_config()
+        set_language(self.config.get("language"))     # before any label is created
         self.theme = self.config.get("theme", "dark")
         # Unread live messages (WeChat-style badge on the edge tab); history never counts.
         self.unread_count = 0
@@ -2403,7 +2513,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.header_icon = HeaderAvatar()
         self.title_lbl = ElidedLabel("Discord Monitor", min_chars=len("Discord Monitor"))
         self.status_dot = StatusDot(color="#64748B")
-        self.status_text = QLabel("正在连接...")
+        self.status_text = QLabel(tr("status.starting"))
+        self._status_key = "status.starting"   # short footer status, re-labelled on language change
+        self._status_tip_raw = ""              # full status line as produced (Chinese)
+        self._notice_raw = ""
         self.status_text.setStyleSheet("color: #64748B; font-size: 10px;")
 
         def icon_button(kind, text, tip, slot, checkable=False):
@@ -2413,19 +2526,25 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             btn.clicked.connect(slot)
             return btn
 
-        self.theme_btn = icon_button("sun" if self.theme == "dark" else "moon", "", "切换深色 / 浅色模式", self.toggle_theme)
-        self.pin_btn = icon_button("pin", "", "钉选：固定展开（默认）；取消钉选：鼠标移开后自动贴边收起", lambda: None, checkable=True)
+        # 中 / EN / FR: opens a compact glass menu (中文 / English / Français)
+        self.lang_btn = icon_button("text", SHORT_NAMES[language()], tr("tip.language"), self.show_language_menu)
+        self.language_menu = None
+        self.theme_btn = icon_button("sun" if self.theme == "dark" else "moon", "", tr("tip.theme"), self.toggle_theme)
+        self.pin_btn = icon_button("pin", "", tr("tip.pin"), lambda: None, checkable=True)
         self.pin_btn.setChecked(self._pinned)
         self.pin_btn.toggled.connect(self.set_pinned)
-        self.clear_btn = clear_btn = icon_button("clear", "", "清空当前消息流（消息会一直保留，直到点这里）", self.clear_messages)
-        self.read_btn = read_btn = icon_button("read", "", "一键已读所有消息（不清除消息记录）", self.mark_all_read)
-        cfg_btn = self.cfg_btn = icon_button("settings", "", "设置", self.show_settings)
-        self.min_btn = min_btn = icon_button("minimize", "−", "缩小到任务栏", self.minimize_to_taskbar)
-        self.close_btn = close_btn = icon_button("close", "×", "完全退出（断开连接并结束进程）", self.quit_app)
-        self.header_buttons = [self.theme_btn, self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
+        self.clear_btn = clear_btn = icon_button("clear", "", tr("tip.clear"), self.clear_messages)
+        self.read_btn = read_btn = icon_button("read", "", tr("tip.read"), self.mark_all_read)
+        cfg_btn = self.cfg_btn = icon_button("settings", "", tr("tip.settings"), self.show_settings)
+        self.min_btn = min_btn = icon_button("minimize", "−", tr("tip.minimize"), self.minimize_to_taskbar)
+        self.close_btn = close_btn = icon_button("close", "×", tr("tip.quit"), self.quit_app)
+        self.header_buttons = [self.lang_btn, self.theme_btn, self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
+        self._header_tips = [(self.lang_btn, "tip.language"), (self.theme_btn, "tip.theme"), (self.pin_btn, "tip.pin"),
+                             (clear_btn, "tip.clear"), (read_btn, "tip.read"), (cfg_btn, "tip.settings"),
+                             (min_btn, "tip.minimize"), (close_btn, "tip.quit")]
 
         title_bar.setSpacing(4)
-        # icon | status dot (own slot, never over the text) | title (stretch) | 6 buttons (24px, 4px gap)
+        # avatar/icon | status dot (own slot, never over the text) | title (stretch) | 8 buttons (24px, 4px gap)
         self.title_lbl.setToolTip("Discord Monitor")
         self.status_dot.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         title_bar.addWidget(self.header_icon, 0)
@@ -2444,8 +2563,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.connection_notice.setStyleSheet('color: #F43F5E; font-size: 11px; background: transparent;')
         self.connection_notice.hide()
         card_layout.addWidget(self.connection_notice)
-        self.recover_btn = QPushButton('恢复连接')
-        self.recover_btn.setToolTip('手动恢复当前配置的连接；历史补齐仍遵守共享冷却时间')
+        self.recover_btn = QPushButton(tr("recover.button"))
+        self.recover_btn.setToolTip(tr("recover.tip"))
         self.recover_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.recover_btn.clicked.connect(lambda: self.start_monitoring(reset_safety=True))
         self.recover_btn.hide()
@@ -2463,8 +2582,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.filter_labels = []
         self.member_filter_combo = QComboBox()
         self.server_filter_combo = QComboBox()
-        for text, combo in (("成员:", self.member_filter_combo), ("服务器:", self.server_filter_combo)):
-            lbl = QLabel(text)
+        for key, combo in (("filter.member", self.member_filter_combo), ("filter.server", self.server_filter_combo)):
+            lbl = QLabel(tr(key))
+            lbl.setProperty("i18n_key", key)
             self.filter_labels.append(lbl)
             combo.setFixedHeight(28)
             combo.setMinimumWidth(64)
@@ -2531,7 +2651,85 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", 55))
         self.apply_theme_styles()
 
+        language_bus().changed.connect(self.retranslate_ui)
         self.bring_to_front()
+
+    # ---------------------------------------------------------------- language
+    def show_language_menu(self):
+        """Compact glass menu under the 中 / EN / FR button; the current language is ticked."""
+        p = pal(self.theme)
+        a = accent_colors()[0]
+        dark = self.theme == "dark"
+        menu = QMenu(self)
+        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        menu.setStyleSheet(
+            f"QMenu {{ background: {'rgba(24, 27, 38, 235)' if dark else 'rgba(255, 255, 255, 240)'};"
+            f" border: 1px solid {p['control_border']}; border-radius: 12px; padding: 5px; }}"
+            f" QMenu::item {{ color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px;"
+            f" padding: 5px 16px 5px 26px; border-radius: 8px; }}"
+            f" QMenu::item:selected {{ background: {glass_rgba(a, 0.30)}; }}"
+            f" QMenu::item:checked {{ color: {QColor(a).lighter(140).name() if dark else QColor(a).darker(115).name()}; font-weight: 700; }}"
+            f" QMenu::indicator {{ width: 12px; height: 12px; left: 8px; }}")
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for code, name in LANGUAGES.items():
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(code == language())
+            action.setData(code)
+            group.addAction(action)
+            action.triggered.connect(lambda _=False, c=code: self.set_ui_language(c))
+        self.language_menu = menu
+        menu.popup(self.lang_btn.mapToGlobal(QPoint(self.lang_btn.width() - menu.sizeHint().width(),
+                                                    self.lang_btn.height() + 4)))
+        return menu
+
+    def set_ui_language(self, code):
+        """Switch the interface language live (every open window follows) and remember it."""
+        code = normalize_language(code)
+        if self.config.get("language") != code:
+            self.config["language"] = code
+            save_config(self.config)
+        set_language(code)
+        self.retranslate_ui()
+
+    def retranslate_ui(self, *_):
+        """Re-label the main window, its cards, the ⭐ Favorite area and the edge tab."""
+        if self._closing:
+            return
+        for btn, key in self._header_tips:
+            btn.setToolTip(tr(key))
+        self.lang_btn.setText(SHORT_NAMES[language()])
+        self.lang_btn.update()
+        self.recover_btn.setText(tr("recover.button"))
+        self.recover_btn.setToolTip(tr("recover.tip"))
+        for lbl in self.filter_labels:
+            lbl.setText(tr(lbl.property("i18n_key")))
+        for combo in (self.member_filter_combo, self.server_filter_combo):
+            if combo.count():
+                combo.setItemText(0, tr("filter.all"))
+        self.status_text.setText(tr(self._status_key))
+        tip = translate_status(self._status_tip_raw)
+        self.status_text.setToolTip(tip)
+        self.status_dot.setToolTip(tip)
+        self.connection_notice.setText(translate_status(self._notice_raw))
+        self.market_lbl.setText(schedule_text(self.config))
+        self.favorites_section.set_theme(self.theme)
+        for card in self.signals_container.findChildren(DiscordMessageCard):
+            card.set_theme(self.theme)
+        self.update_edge_label()
+        self.update_header_identity()
+        if hasattr(self, "apply_minimum_size"):
+            self.apply_minimum_size()
+
+    def _set_status_key(self, key):
+        self._status_key = key
+        self.status_text.setText(tr(key))
+
+    def _set_notice(self, raw):
+        self._notice_raw = raw or ""
+        self.connection_notice.setText(translate_status(self._notice_raw))
 
     def bring_to_front(self):
         """WindowStaysOnTopHint keeps it above normal windows; this re-raises it."""
@@ -2546,36 +2744,37 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._rebuild_history()
         if self.dc_client is None and not self._monitoring_halted:
             self.start_monitoring()
-        elif self.status_text.text() in ("监听中", "静默监听"):
-            self.status_text.setText(status_label(self.config))
+        elif self._status_key in ("status.listening", "status.quiet"):
+            self._set_status_key(status_key(self.config))
 
     def update_status(self, text: str):
         halted = '已停止' in text
         waiting = '等待网络恢复' in text
-        self.connection_notice.setText(text if halted or waiting else '')
+        self._set_notice(text if halted or waiting else '')
         self.connection_notice.setVisible(halted or waiting)
         self.recover_btn.setVisible(halted)
-        self.status_dot.setToolTip(text)
-        self.status_text.setToolTip(text)
+        self._status_tip_raw = text
+        self.status_dot.setToolTip(translate_status(text))
+        self.status_text.setToolTip(translate_status(text))
         if "已停止" in text:
             self._set_status_color("#F43F5E")
-            self.status_text.setText("已停止自动监听")
+            self._set_status_key("status.halted")
             self.status_text.setStyleSheet("color: #F43F5E; font-size: 10px; font-weight: 600;")
         elif "🟢" in text or "已连接" in text or "实时监控中" in text:
             self._set_status_color("#10B981")
-            self.status_text.setText(status_label(self.config))
+            self._set_status_key(status_key(self.config))
             self.status_text.setStyleSheet("color: #10B981; font-size: 10px; font-weight: 600;")
         elif "鉴权失败" in text or "Token" in text:
             self._set_status_color("#F43F5E")
-            self.status_text.setText("Token无效")
+            self._set_status_key("status.token_invalid")
             self.status_text.setStyleSheet("color: #F43F5E; font-size: 10px; font-weight: 600;")
         elif waiting or "断开" in text or "重试" in text or "重连" in text:
             self._set_status_color("#F59E0B")
-            self.status_text.setText("等待恢复" if waiting else "重连中")
+            self._set_status_key("status.waiting" if waiting else "status.reconnecting")
             self.status_text.setStyleSheet("color: #F59E0B; font-size: 10px; font-weight: 600;")
         else:
             self._set_status_color("#64748B")
-            self.status_text.setText("连接中")
+            self._set_status_key("status.connecting")
             self.status_text.setStyleSheet("color: #64748B; font-size: 10px;")
         self.update_edge_label()   # after the connection state is known (avatar vs red dot)
         self.update_header_identity()
@@ -2622,7 +2821,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                                   (self.server_filter_combo, servers, "server_filter")):
             combo.blockSignals(True)
             combo.clear()
-            combo.addItem("全部", "ALL")
+            combo.addItem(tr("filter.all"), "ALL")
             for item in items:
                 if key == "server_filter":
                     label = self.names.guild_name(item) or item
@@ -2878,7 +3077,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.edge_label.configure(self.theme, self.is_left_dock(), unread=self.unread_count,
                                   connected=self._connected, paused=paused,
                                   avatar=self._self_avatar, initial=initial)
-        self.edge_label.setToolTip('监控已暂停，请展开查看原因并恢复连接' if paused else self.status_text.toolTip())
+        self.edge_label.setToolTip(tr("status.paused_tip") if paused else self.status_text.toolTip())
 
     def apply_theme_styles(self):
         """(Re)style every glass element of the main window for the current theme."""
@@ -3344,9 +3543,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.show_toast_popup(toast, self._et_time(message))
 
         if error:
-            self.status_text.setText("补齐已暂停" if self._history_guard["reason"] else "历史待补齐")
-            self.status_text.setToolTip(error)
-            self.connection_notice.setText(error)
+            self._set_status_key("status.backfill_paused" if self._history_guard["reason"] else "status.backfill_pending")
+            self._status_tip_raw = error
+            self.status_text.setToolTip(translate_status(error))
+            self._set_notice(error)
             self.connection_notice.show()
             self.recover_btn.show()
 

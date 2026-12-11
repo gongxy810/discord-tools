@@ -1,4 +1,5 @@
 """guild/channel/user ID -> display name cache, fed by Gateway events and (rate-limited) REST."""
+from i18n import tr
 import json
 import threading
 import time
@@ -18,8 +19,8 @@ def member_display_name(message: dict) -> str:
         for key in ("global_name", "username", "id"):
             if author.get(key):
                 return str(author[key])
-        return "未知作者"
-    return str(author) or "未知作者"
+        return tr("card.unknown_author")
+    return str(author) or tr("card.unknown_author")
 
 
 class NameCache:
@@ -56,7 +57,7 @@ class NameCache:
         return f"https://cdn.discordapp.com/icons/{guild_id}/{icon}.png?size={size}"
 
     def guild_label(self, guild_id) -> str:
-        return self.guild_name(guild_id) or f"服务器 {guild_id}"
+        return self.guild_name(guild_id) or tr("card.server", id=guild_id)
 
     def channel_label(self, channel_id) -> str:
         return f"#{self.channel_name(channel_id) or channel_id}"

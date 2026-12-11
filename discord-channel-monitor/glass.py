@@ -294,7 +294,7 @@ def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint
 # ---------------------------------------------------------------- widgets
 class GlassIconButton(QPushButton):
     """Round translucent glass button with a monochrome vector glyph."""
-    KINDS = ("clear", "read", "pin", "settings", "minimize", "close", "sun", "moon", "plus")
+    KINDS = ("clear", "read", "pin", "settings", "minimize", "close", "sun", "moon", "plus", "text")
 
     def __init__(self, kind: str, text: str = "", tooltip: str = "", parent=None, theme="dark", size=26):
         super().__init__(text, parent)
@@ -393,6 +393,13 @@ class GlassIconButton(QPushButton):
                 a = i * pi / 4
                 painter.drawLine(QPointF(c.x() + cos(a) * 5.2 * u, c.y() + sin(a) * 5.2 * u),
                                  QPointF(c.x() + cos(a) * 6.8 * u, c.y() + sin(a) * 6.8 * u))
+        elif k == "text":
+            # short label (e.g. the language code 中 / EN / FR)
+            f = painter.font()
+            f.setPixelSize(max(8, int(r.width() * (0.42 if len(self.text()) <= 1 else 0.36))))
+            f.setBold(True)
+            painter.setFont(f)
+            painter.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
         elif k == "moon":
             moon = QPainterPath()
             moon.addEllipse(c, 5.5 * u, 5.5 * u)

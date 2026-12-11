@@ -48,7 +48,12 @@ if "--smoke-test" in sys.argv:
         assert len(strip.thumbs) == 1 and not strip.grab().isNull()
         cache.shutdown()
         ImageThumb.cache = None
-    print("SMOKE_OK: Qt, glass UI, message card, icon, blur fallback, options alert parser, favourite channels, signals, image thumbnails")
+    import i18n
+    assert set(i18n.STRINGS["en"]) == set(i18n.STRINGS["zh"]) == set(i18n.STRINGS["fr"])
+    for code, expected in (("en", "Settings"), ("fr", "Paramètres"), ("zh", "设置")):
+        i18n.set_language(code)
+        assert i18n.tr("tip.settings") == expected
+    print("SMOKE_OK: Qt, glass UI, message card, icon, blur fallback, options alert parser, favourite channels, signals, image thumbnails, languages zh/en/fr")
 else:
     from ui_window import main
     main()
