@@ -36,7 +36,7 @@ def normalize_favorites(raw, legacy_ids="") -> list:
         fav = {"channel_id": cid, "label": str(item.get("label") or "").strip()[:40]}
         sound = str(item.get("sound") or "").strip()
         if sound and sound != "default":
-            fav["sound"] = sound
+            fav["sound"] = sound      # tone id or "mute"; missing = follow the global tone
         result.append(fav)
     return result
 

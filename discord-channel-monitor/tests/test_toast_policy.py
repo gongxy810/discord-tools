@@ -86,7 +86,7 @@ class TestToastPolicy(WindowCase):
         w = self.window()
         dlg = ui.SettingsDialog(w, dict(w.config))
         self.addCleanup(dlg.close)
-        self.assertIn("Favorite", dlg.toast_help.text())
+        self.assertIn("收藏", dlg.toast_help.text())
 
 
 if __name__ == "__main__":

@@ -8,7 +8,8 @@
 
 Config keys: sound_enabled (True), sound_quiet_mute (True), sound_volume (0-100, 70),
 sound_choice (global tone, "wechat_default"). Each favourite channel / member watch may carry
-its own "sound" ("default" or missing = follow the global tone).
+its own "sound": a tone id, "default" (follow the global tone) or "mute" (no tone).
+Missing: favourite channels follow the global tone, member watches are muted.
 
 Tone ids: the 8 built-ins "wechat_<style>" (assets/sounds/wechat_<style>.wav) or
 "custom:<id>" from the local library (sound_importer.SoundLibrary).
@@ -28,6 +29,9 @@ BUILTIN_STYLES = ("default", "blocks", "cute", "ethereal", "playful", "crisp", "
 BUILTIN_SOUNDS = tuple(f"wechat_{s}" for s in BUILTIN_STYLES)
 DEFAULT_CHOICE = "wechat_default"
 FOLLOW_GLOBAL = "default"          # per-row value: use the global tone
+MUTE = "mute"                      # per-row value: no tone for this row
+FAVORITE_DEFAULT_SOUND = FOLLOW_GLOBAL   # favourite channels ring by default
+WATCH_DEFAULT_SOUND = MUTE               # ordinary member watches are silent by default
 DEFAULT_SOUND = os.path.join(SOUNDS_DIR, DEFAULT_CHOICE + ".wav")
 COOLDOWN_SECONDS = 1.5
 DEFAULT_VOLUME = 70
@@ -44,18 +48,25 @@ def is_follow_global(choice) -> bool:
 
 
 def message_sound_choice(cfg: dict, message: dict) -> str:
-    """Tone for a live message: the favourite channel's own tone first, then the matching
-    member watch's own tone, else the global tone (sound_choice)."""
+    """Tone for a live message, or MUTE.
+    - Favourite channel: its own tone or "mute" decides; on "default" (also when missing) a
+      matching member watch's own tone may still apply, otherwise the global tone. A muted
+      watch never silences a favourite channel.
+    - Member watch only: its own tone, "default" = global, "mute" or missing = no tone.
+    - Anything else (channel groups): the global tone (sound_choice)."""
     cfg = cfg or {}
     channel_id = str((message or {}).get("channel_id") or "")
-    for fav in normalize_favorites(cfg.get("favorite_channels")):
-        if fav["channel_id"] == channel_id and not is_follow_global(fav.get("sound")):
-            return fav["sound"]
+    fav = next((f for f in normalize_favorites(cfg.get("favorite_channels")) if f["channel_id"] == channel_id), None)
+    if fav is not None and not is_follow_global(fav.get("sound")):
+        return fav["sound"]                       # own tone or MUTE
+    watch_choice = None
     index = match_watch(message or {}, cfg.get("member_watches"))
     if index >= 0:
-        watch = active_watches(cfg.get("member_watches"))[index]
-        if not is_follow_global(watch.get("sound")):
-            return watch["sound"]
+        watch_choice = active_watches(cfg.get("member_watches"))[index].get("sound") or WATCH_DEFAULT_SOUND
+    if fav is None and watch_choice == MUTE:
+        return MUTE
+    if watch_choice and watch_choice != MUTE and not is_follow_global(watch_choice):
+        return watch_choice
     return sound_settings(cfg)["sound_choice"]
 
 
@@ -165,13 +176,17 @@ class SoundNotifier:
         `choice`, else from the message's favourite / member-watch row, else the global one."""
         if not self.should_play(cfg, now) or self.in_cooldown():
             return False
-        self._last = self.clock()
         if choice is None and message is not None:
             choice = message_sound_choice(cfg, message)
+        if choice == MUTE:
+            return False          # muted row: no tone, and no cooldown for the next message
+        self._last = self.clock()
         return self._play(sound_path(cfg, choice, self.library), sound_settings(cfg)["sound_volume"])
 
     def preview(self, cfg: dict, choice=None) -> bool:
         """试听: plays once now, ignoring the switches, quiet hours and the cooldown."""
+        if choice == MUTE:
+            return False
         return self._play(sound_path(cfg, choice, self.library), sound_settings(cfg)["sound_volume"])
 
     def _play(self, path: str, volume_percent: int) -> bool:

@@ -41,7 +41,8 @@ from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
 from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
                             SoundImportError, SoundLibrary, parse_start)
 from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
-                            FOLLOW_GLOBAL as SOUND_FOLLOW_GLOBAL, SoundNotifier, sound_settings)
+                            FAVORITE_DEFAULT_SOUND, FOLLOW_GLOBAL as SOUND_FOLLOW_GLOBAL,
+                            MUTE as SOUND_MUTE, WATCH_DEFAULT_SOUND, SoundNotifier, sound_settings)
 from i18n import (LANGUAGES, SHORT_NAMES, language, language_bus, normalize_language, set_language, tr,
                   translate_status)
 from shortcut_icons import update_shortcut_icons_async
@@ -593,11 +594,13 @@ def sound_choice_items(library) -> list:
 
 
 def fill_sound_combo(combo, library, current, follow=False):
-    """(Re)fill a tone drop-down keeping `current`; an unknown / deleted tone falls back to
-    "follow global" (per-row combos) or the default built-in (the global combo)."""
+    """(Re)fill a tone drop-down keeping `current`. Per-row combos (follow=True) start with
+    "Mute" and "Default (global)"; an unknown / deleted tone falls back to "follow global"
+    (per-row combos) or the default built-in (the global combo)."""
     combo.blockSignals(True)
     combo.clear()
     if follow:
+        combo.addItem(tr("sound.mute"), SOUND_MUTE)
         combo.addItem(tr("sound.follow"), SOUND_FOLLOW_GLOBAL)
     for sid, name in sound_choice_items(library):
         combo.addItem(name, sid)
@@ -1278,8 +1281,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.sound_quiet_check.setChecked(SOUND_DEFAULTS["sound_quiet_mute"])
         self.sound_volume_slider.setValue(SOUND_DEFAULTS["sound_volume"])
         self.sound_choice_combo.setCurrentIndex(max(0, self.sound_choice_combo.findData(SOUND_DEFAULT_CHOICE)))
-        for combo in self.watch_sound_combos + self.fav_sound_combos:
-            combo.setCurrentIndex(max(0, combo.findData(SOUND_FOLLOW_GLOBAL)))
+        for combos, value in ((self.watch_sound_combos, WATCH_DEFAULT_SOUND), (self.fav_sound_combos, FAVORITE_DEFAULT_SOUND)):
+            for combo in combos:
+                combo.setCurrentIndex(max(0, combo.findData(value)))
 
     def _make_row_sound_combo(self, current):
         combo = QComboBox()
@@ -1287,7 +1291,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         combo.setToolTip(tr("settings.row_sound_tip"))
         fill_sound_combo(combo, self.sound_library, current, follow=True)
         style_combo_popup(combo, self.theme)
-        combo.activated.connect(lambda *_, c=combo: self.preview_sound(c.currentData()))
+        combo.activated.connect(lambda *_, c=combo: c.currentData() != SOUND_MUTE and self.preview_sound(c.currentData()))
         return combo
 
     def refresh_sound_combos(self):
@@ -1332,7 +1336,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         row.addWidget(guild, 3)
         row.addWidget(members, 4)
         row.addWidget(channel, 3)
-        sound = self._make_row_sound_combo(watch.get("sound", SOUND_FOLLOW_GLOBAL))
+        sound = self._make_row_sound_combo(watch.get("sound") or WATCH_DEFAULT_SOUND)
         row.addWidget(sound)
         self.watch_sound_combos.append(sound)
         self.watch_rows_layout.insertWidget(self.watch_rows_layout.count() - 1, row_widget)
@@ -1360,7 +1364,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         row.addWidget(num)
         row.addWidget(channel, 3)
         row.addWidget(label, 2)
-        sound = self._make_row_sound_combo(fav.get("sound", SOUND_FOLLOW_GLOBAL))
+        sound = self._make_row_sound_combo(fav.get("sound") or FAVORITE_DEFAULT_SOUND)
         row.addWidget(sound)
         self.fav_sound_combos.append(sound)
         self.fav_rows_layout.insertWidget(self.fav_rows_layout.count() - 1, row_widget)
