@@ -1,6 +1,5 @@
 """Liquid-glass look: palette, app icon drawing, glass painting and small custom widgets."""
 import os
-import re
 
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath,
@@ -99,23 +98,20 @@ def theme_bus() -> ThemeBus:
         _bus = ThemeBus()
     return _bus
 
+# One flat see-through glass language; light and dark only swap the colour scale.
 PALETTE = {
-    # Dark = Windows 11 Acrylic: deep blue-black tint, flat see-through layers, hairline edges.
     "dark": {
         "text": "#F1F5F9", "muted": "#CBD5E1", "subtle": "#94A3B8",
         "control": "rgba(255, 255, 255, 0.05)", "control_hover": "rgba(255, 255, 255, 0.11)",
-        "control_border": "rgba(255, 255, 255, 0.09)", "control_rim": "rgba(255, 255, 255, 0.09)",
+        "control_border": "rgba(255, 255, 255, 0.09)",
         "popup": "#161B27", "dialog": "#10141E", "input": "rgba(255, 255, 255, 0.05)",
         "shadow": QColor(0, 0, 0, 150), "glyph": QColor("#F1F5F9"),
     },
     "light": {
-        "glass_top": QColor(252, 253, 255, 214), "glass_bottom": QColor(240, 244, 252, 199),
-        "rim": QColor(255, 255, 255, 235), "rim_top": QColor(255, 255, 255, 250),
-        "outline": QColor(148, 163, 184, 90),
         "text": "#0B1220", "muted": "#334155", "subtle": "#475569",
-        "control": "rgba(255, 255, 255, 0.70)", "control_hover": "rgba(255, 255, 255, 0.95)",
-        "control_border": "rgba(148, 163, 184, 0.45)", "control_rim": "rgba(255, 255, 255, 0.95)",
-        "popup": "#FFFFFF", "dialog": "#F4F6FB", "input": "rgba(255, 255, 255, 0.85)",
+        "control": "rgba(255, 255, 255, 0.60)", "control_hover": "rgba(255, 255, 255, 0.88)",
+        "control_border": "rgba(15, 23, 42, 0.10)",
+        "popup": "#FFFFFF", "dialog": "#F8FAFC", "input": "rgba(255, 255, 255, 0.75)",
         "shadow": QColor(15, 23, 42, 60), "glyph": QColor(51, 65, 85),
     },
 }
@@ -220,26 +216,40 @@ def app_icon() -> QIcon:
 
 
 # ---------------------------------------------------------------- glass painting
-# Dark mode (Windows 11 Acrylic): the compositor's tint (win_glass.TINTS, #10141E at ~0.55)
-# carries the depth and the blur; the painted layers are flat and see-through, edged by a
-# 1px cool-white hairline. No gradients, sheen or rims.
-ACRYLIC_BASE = QColor(16, 20, 30)                 # #10141E
-ACRYLIC_WINDOW_ALPHA = {True: 0.16, False: 0.94}  # over the native blur / without blur (opaque enough to read)
-ACRYLIC_HAIRLINE = QColor(255, 255, 255, 26)      # 0.10, outermost window edge
-ACRYLIC_CARD = QColor(255, 255, 255, 12)          # 0.045
-ACRYLIC_CARD_HOVER = QColor(255, 255, 255, 20)    # 0.08
-ACRYLIC_CARD_BORDER = QColor(255, 255, 255, 20)   # 0.08
-ACRYLIC_TINT_FILL = 0.14                          # coloured dark glass (member / signal colours)
-ACRYLIC_TINT_BORDER = 0.42
+# Flat Windows 11 Acrylic glass, the same structure in both themes: the compositor tint
+# (win_glass.TINTS) carries the blur and depth; painted layers are flat and see-through with
+# a 1px hairline. No gradients, sheen, rims or glints. Light = the same glass by day.
+RADIUS = 12.0                                   # cards, containers, controls
+GLASS_LAYERS = {
+    "dark": {
+        "base": QColor(16, 20, 30),                     # #10141E
+        "window_alpha": {True: 0.16, False: 0.94},      # over the native blur / without blur
+        "hairline": QColor(255, 255, 255, 26),          # 0.10, outermost edge
+        "card": QColor(255, 255, 255, 12),              # 0.045
+        "card_hover": QColor(255, 255, 255, 20),        # 0.08
+        "card_border": QColor(255, 255, 255, 20),       # 0.08
+        "row": QColor(255, 255, 255, 12),               # rows inside a card
+        "button": QColor(255, 255, 255, 13), "button_hover": QColor(255, 255, 255, 28),
+        "button_border": QColor(255, 255, 255, 23),
+        "tint_fill": 0.14, "tint_border": 0.42,
+    },
+    "light": {
+        "base": QColor(248, 250, 252),                  # #F8FAFC
+        "window_alpha": {True: 0.45, False: 0.94},
+        "hairline": QColor(15, 23, 42, 26),             # 0.10
+        "card": QColor(255, 255, 255, 140),             # 0.55
+        "card_hover": QColor(255, 255, 255, 200),       # 0.78
+        "card_border": QColor(15, 23, 42, 20),          # 0.08
+        "row": QColor(15, 23, 42, 10),                  # 0.04
+        "button": QColor(255, 255, 255, 153), "button_hover": QColor(255, 255, 255, 225),
+        "button_border": QColor(15, 23, 42, 26),
+        "tint_fill": 0.10, "tint_border": 0.40,
+    },
+}
 
-# Light mode: fill opacity multiplier when a native blur sits behind (it supplies the frost).
-LIGHT_BLURRED_FILL_SCALE = 0.58
 
-
-def _scaled(color, k):
-    c = QColor(color)
-    c.setAlpha(max(0, min(255, int(c.alpha() * k))))
-    return c
+def glass_layers(theme) -> dict:
+    return GLASS_LAYERS["light" if theme == "light" else "dark"]
 
 
 def _alpha(color, a: float) -> QColor:
@@ -248,86 +258,28 @@ def _alpha(color, a: float) -> QColor:
     return c
 
 
-def paint_acrylic(painter: QPainter, rect: QRectF, radius: float, surface="window", blurred=False,
-                  tint: QColor = None, hover=False):
-    """Dark Acrylic layer. surface="window": the outer glass of a window (deep base + 1px
-    hairline); "card": a sub-card (faint white veil, brighter on hover, 0.08 hairline).
-    `tint` turns a card into coloured dark glass (fill 0.14, clear border)."""
+def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint: QColor = None,
+                blurred: bool = False, surface="window", hover=False):
+    """One flat glass layer. surface="window": the outer glass of a window (theme base +
+    1px hairline; `blurred` = a native blur sits behind, so it stays see-through).
+    "card": a sub-card (faint veil, brighter on hover, 1px border); `tint` makes it
+    coloured glass with a clear 1px border."""
+    g = glass_layers(theme)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
     if surface == "window":
-        fill, edge = _alpha(ACRYLIC_BASE, ACRYLIC_WINDOW_ALPHA[bool(blurred)]), ACRYLIC_HAIRLINE
+        fill, edge = _alpha(g["base"], g["window_alpha"][bool(blurred)]), g["hairline"]
     elif tint is not None:
-        fill = _alpha(tint, ACRYLIC_TINT_FILL + (0.04 if hover else 0.0))
-        edge = _alpha(tint, ACRYLIC_TINT_BORDER)
+        fill = _alpha(tint, g["tint_fill"] + (0.04 if hover else 0.0))
+        edge = _alpha(tint, g["tint_border"])
     else:
-        fill, edge = (ACRYLIC_CARD_HOVER if hover else ACRYLIC_CARD), ACRYLIC_CARD_BORDER
+        fill, edge = (g["card_hover"] if hover else g["card"]), g["card_border"]
     painter.fillPath(path, fill)
     painter.setPen(QPen(edge, 1.0))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawRoundedRect(rect, radius, radius)
-    painter.restore()
-
-
-def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint: QColor = None,
-                tint_strength: float = 0.0, blurred: bool = False, surface="window", hover=False):
-    """Glass layer for `theme`. Dark: flat Acrylic (paint_acrylic). Light: layered
-    translucent fill + specular rim + thin outline (`blurred` = native blur behind)."""
-    if theme != "light":
-        paint_acrylic(painter, rect, radius, surface, blurred, tint if tint_strength > 0 else None, hover)
-        return
-    p = pal(theme)
-    painter.save()
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    path = QPainterPath()
-    path.addRoundedRect(rect, radius, radius)
-    fill = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    top, bottom = QColor(p["glass_top"]), QColor(p["glass_bottom"])
-    if tint is not None and tint_strength > 0:
-        def mix(base, k):
-            t = QColor(tint)
-            return QColor(int(base.red() * (1 - k) + t.red() * k), int(base.green() * (1 - k) + t.green() * k),
-                          int(base.blue() * (1 - k) + t.blue() * k), base.alpha())
-        top, bottom = mix(top, tint_strength), mix(bottom, tint_strength * 0.6)
-    if blurred:
-        top, bottom = _scaled(top, LIGHT_BLURRED_FILL_SCALE), _scaled(bottom, LIGHT_BLURRED_FILL_SCALE)
-    fill.setColorAt(0.0, top)
-    fill.setColorAt(1.0, bottom)
-    painter.fillPath(path, QBrush(fill))
-    # inner sheen on upper half
-    sheen = QLinearGradient(rect.topLeft(), QPointF(rect.left(), rect.top() + min(rect.height(), 90)))
-    sheen.setColorAt(0.0, QColor(255, 255, 255, 120))
-    sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-    painter.fillPath(path, QBrush(sheen))
-    # outline + specular rim
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.setPen(QPen(p["outline"], 1.0))
-    painter.drawRoundedRect(rect, radius, radius)
-    # Specular rim: diagonal light from the top-left, fading to a faint edge at the bottom-right.
-    rim = QLinearGradient(rect.topLeft(), QPointF(rect.right() * 0.6 + rect.left() * 0.4, rect.bottom()))
-    rim.setColorAt(0.0, p["rim_top"])
-    rim.setColorAt(0.30, p["rim"])
-    rim.setColorAt(1.0, _scaled(p["rim"], 0.30))
-    painter.setPen(QPen(QBrush(rim), 1.2))
-    inner = rect.adjusted(1, 1, -1, -1)
-    painter.drawRoundedRect(inner, max(0.0, radius - 1), max(0.0, radius - 1))
-    # Highlight band hugging the top edge (glass thickness).
-    band = QPainterPath()
-    band.addRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -rect.height() * 0.55), max(0.0, radius - 1.5), max(0.0, radius - 1.5))
-    shine = QLinearGradient(rect.topLeft(), QPointF(rect.left(), rect.top() + 14))
-    shine.setColorAt(0.0, QColor(255, 255, 255, 150))
-    shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QBrush(shine))
-    painter.drawPath(band.intersected(path))
-    # Soft glint in the top-left corner.
-    glint = QRadialGradient(QPointF(rect.left() + radius * 0.9, rect.top() + radius * 0.5), max(radius * 2.2, 24))
-    glint.setColorAt(0.0, QColor(255, 255, 255, 90))
-    glint.setColorAt(1.0, QColor(255, 255, 255, 0))
-    painter.setBrush(QBrush(glint))
-    painter.drawPath(path)
     painter.restore()
 
 
@@ -373,14 +325,15 @@ class GlassIconButton(QPushButton):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         danger = self.kind == "close" and self._hover
         active = self.isCheckable() and self.isChecked()
+        g = glass_layers(self.theme)
         if danger:
             bg = QColor(244, 63, 94, 225)
         elif active:
             bg = QColor(accent_colors()[0])
             bg.setAlpha(70 if dark else 55)
         else:
-            bg = QColor(255, 255, 255, (28 if self._hover else 13) if dark else (245 if self._hover else 170))
-        painter.setPen(QPen(QColor(255, 255, 255, 23 if dark else 230), 1.0))
+            bg = g["button_hover"] if self._hover else g["button"]
+        painter.setPen(QPen(g["button_border"], 1.0))
         painter.setBrush(bg)
         painter.drawEllipse(r)
         glyph = QColor("#FFFFFF") if danger else (QColor(accent_colors()[1]).lighter(150 if dark else 100) if active else QColor(p["glyph"]))
@@ -616,7 +569,6 @@ TOOLTIP_COLORS = {
     "light": {"background": "#FFFFFF", "border": "#CBD5E1", "text": "#0F172A"},
     "dark": {"background": "#1E293B", "border": "#475569", "text": "#F8FAFC"},
 }
-_tooltip_theme = "dark"
 _tooltip_filter = None
 
 
@@ -624,18 +576,19 @@ def tooltip_colors(theme) -> dict:
     return TOOLTIP_COLORS["light" if theme == "light" else "dark"]
 
 
-def tooltip_qss(theme) -> str:
-    c = tooltip_colors(theme)
-    return (f"QToolTip {{ background-color: {c['background']}; color: {c['text']}; "
-            f"border: 1px solid {c['border']}; border-radius: 6px; padding: 5px 10px; }}")
+# Set once: colours come from the tool-tip palette, so a theme switch only swaps the palette
+# (replacing the application style sheet would re-polish every widget: the old switch lag).
+TOOLTIP_QSS = ("QToolTip { background-color: palette(tool-tip-base); color: palette(tool-tip-text); "
+               "border: 1px solid palette(mid); border-radius: 6px; padding: 5px 10px; }")
 
 
-def _tooltip_palette(theme):
+def tooltip_palette(theme) -> QPalette:
     c = tooltip_colors(theme)
-    palette = QToolTip.palette()
-    for role, value in ((QPalette.ColorRole.ToolTipBase, c["background"]), (QPalette.ColorRole.ToolTipText, c["text"]),
-                        (QPalette.ColorRole.Window, c["background"]), (QPalette.ColorRole.WindowText, c["text"])):
-        palette.setColor(role, QColor(value))
+    palette = QPalette(QToolTip.palette())
+    for role, key in ((QPalette.ColorRole.ToolTipBase, "background"), (QPalette.ColorRole.ToolTipText, "text"),
+                      (QPalette.ColorRole.Window, "background"), (QPalette.ColorRole.WindowText, "text"),
+                      (QPalette.ColorRole.Mid, "border")):
+        palette.setColor(role, QColor(c[key]))
     return palette
 
 
@@ -665,22 +618,26 @@ class _TooltipStyler(QObject):
 
 
 def apply_tooltip_theme(theme):
-    """Tool tips of every window (main panel, settings, edge tab, cards, pop-ups) in the
-    theme's opaque colours: application style sheet + QToolTip palette, tips shown without
-    an owner widget (see _TooltipStyler). Call again on every theme switch."""
-    global _tooltip_theme, _tooltip_filter
-    _tooltip_theme = "light" if theme == "light" else "dark"
+    """Opaque, themed tool tips for every window (main panel, settings, edge tab, cards,
+    pop-ups). The QToolTip rule is added to the application style sheet once; afterwards a
+    theme switch only sets the tool-tip palette (and the palette of a tip already open)."""
+    global _tooltip_filter
     app = QApplication.instance()
     if app is None:
         return
-    sheet = re.sub(r"QToolTip \{[^}]*\}\s*", "", app.styleSheet() or "")
-    wanted = (sheet + "\n" if sheet.strip() else "") + tooltip_qss(_tooltip_theme)
-    if app.styleSheet() != wanted:        # re-setting would re-polish every widget
-        app.setStyleSheet(wanted)
-    QToolTip.setPalette(_tooltip_palette(_tooltip_theme))
+    palette = tooltip_palette(theme)
+    QToolTip.setPalette(palette)
+    if TOOLTIP_QSS not in (app.styleSheet() or ""):
+        sheet = app.styleSheet() or ""
+        app.setStyleSheet((sheet + "\n" if sheet.strip() else "") + TOOLTIP_QSS)
     if _tooltip_filter is None:
         _tooltip_filter = _TooltipStyler(app)
         app.installEventFilter(_tooltip_filter)
+    for widget in app.topLevelWidgets():
+        if widget.metaObject().className() == "QTipLabel":    # a tip still alive: re-resolve palette()
+            widget.setPalette(palette)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
 
 
 # ---------------------------------------------------------------- stylesheet helpers
@@ -688,13 +645,13 @@ def combo_qss(theme):
     p = pal(theme)
     return f"""
         QComboBox {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};
-                     border-top: 1px solid {p['control_rim']}; border-radius: 13px; padding: 0 12px;
+                     border-radius: 12px; padding: 0 12px;
                      font-family: {UI_FONT_CSS}; font-size: 11px; min-height: 24px; }}
         QComboBox:hover {{ background: {p['control_hover']}; }}
         QComboBox:focus, QComboBox:on {{ border: 1px solid {accent_colors()[0]}; }}
         QComboBox::drop-down {{ border: none; width: 18px; }}
         QComboBox QAbstractItemView {{ background: {p['popup']}; color: {p['text']}; border: 1px solid {p['control_border']};
-                     border-radius: 10px; padding: 4px; outline: none;
+                     border-radius: 12px; padding: 4px; outline: none;
                      selection-background-color: {accent_colors()[0]}; selection-color: #FFFFFF; }}
         QComboBox QAbstractItemView::item {{ background: transparent; color: {p['text']}; min-height: 22px;
                      padding: 2px 8px; border-radius: 6px; }}
@@ -717,18 +674,18 @@ def style_combo_popup(combo, theme):
 
 
 def capsule_button_qss(theme, primary=False):
+    """Flat glass button (primary = flat accent fill); 12px corners, 1px edge, both themes."""
     p = pal(theme)
-    a, b = accent_colors()
+    a = accent_colors()[0]
     if primary:
         return f"""
-            QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {a}, stop:1 {b});
-                           color: #FFFFFF; border: 1px solid rgba(255,255,255,0.35); border-radius: 15px;
+            QPushButton {{ background: {a}; color: #FFFFFF; border: 1px solid {rgba(a, 0.60)}; border-radius: 12px;
                            padding: 6px 20px; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 600; }}
-            QPushButton:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {QColor(a).lighter(112).name()}, stop:1 {QColor(b).lighter(112).name()}); }}
+            QPushButton:hover {{ background: {QColor(a).lighter(110).name()}; }}
         """
     return f"""
         QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};
-                       border-top: 1px solid {p['control_rim']}; border-radius: 15px; padding: 6px 18px;
+                       border-radius: 12px; padding: 6px 18px;
                        font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 500; }}
         QPushButton:hover {{ background: {p['control_hover']}; }}
     """
@@ -738,20 +695,20 @@ def dialog_qss(theme):
     p = pal(theme)
     accent = accent_colors()[0]
     return f"""
-        QDialog {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {p['dialog']}, stop:1 {p['dialog']});
+        QDialog {{ background: {p['dialog']};
                    color: {p['text']}; font-family: {UI_FONT_CSS}; }}
         QLabel {{ color: {p['text']}; font-size: 12px; background: transparent; }}
         QLineEdit {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['control_border']};
-                     border-top: 1px solid {p['control_rim']}; border-radius: 10px; padding: 4px 10px; font-size: 12px; min-height: 22px; }}
+                     border-radius: 12px; padding: 4px 10px; font-size: 12px; min-height: 22px; }}
         QLineEdit:focus {{ border: 1px solid {accent}; }}
         QSpinBox, QTimeEdit {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['control_border']};
-                     border-top: 1px solid {p['control_rim']}; border-radius: 10px; padding: 3px 8px; font-size: 12px; min-height: 22px; }}
+                     border-radius: 12px; padding: 3px 8px; font-size: 12px; min-height: 22px; }}
         QSpinBox:focus, QTimeEdit:focus {{ border: 1px solid {accent}; }}
         QSpinBox::up-button, QSpinBox::down-button, QTimeEdit::up-button, QTimeEdit::down-button {{
                      width: 16px; border: none; background: transparent; }}
         QCheckBox {{ color: {p['text']}; font-size: 12px; spacing: 8px; }}
         QFrame#GlassSection {{ background: {p['control']}; border: 1px solid {p['control_border']};
-                     border-top: 1px solid {p['control_rim']}; border-radius: 14px; }}
+                     border-radius: 12px; }}
         QSlider::groove:horizontal {{ height: 4px; background: {p['control_border']}; border-radius: 2px; }}
         QSlider::sub-page:horizontal {{ background: {accent}; border-radius: 2px; }}
         QSlider::handle:horizontal {{ background: #FFFFFF; border: 1px solid #CBD5E1; width: 16px;
@@ -759,12 +716,22 @@ def dialog_qss(theme):
     """ + combo_qss(theme)
 
 
+SCROLL_AREA_QSS = "QScrollArea { border: none; background: transparent; }"
+
+
 def scrollbar_qss(theme):
     handle = "rgba(255, 255, 255, 0.18)" if theme == "dark" else "rgba(15, 23, 42, 0.18)"
     return f"""
-        QScrollArea {{ border: none; background: transparent; }}
         QScrollBar:vertical {{ width: 6px; background: transparent; margin: 2px; }}
         QScrollBar::handle:vertical {{ background: {handle}; min-height: 28px; border-radius: 3px; }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
     """
+
+
+def style_scroll_area(area, theme):
+    """Theme the scroll bar only. A style sheet on the scroll area itself would re-polish
+    every card inside it on each theme switch, so its theme-independent rule is set once."""
+    if area.styleSheet() != SCROLL_AREA_QSS:
+        area.setStyleSheet(SCROLL_AREA_QSS)
+    area.verticalScrollBar().setStyleSheet(scrollbar_qss(theme))

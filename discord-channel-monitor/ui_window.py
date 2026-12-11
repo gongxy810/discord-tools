@@ -32,8 +32,8 @@ from avatar_cache import AvatarDownloader, avatar_url
 from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
                    UI_FONT_CSS, EdgeTab, GlassIconButton, StatusDot, accent_colors, accent_key, app_icon,
                    app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss,
-                   ACRYLIC_BASE, ACRYLIC_CARD, ACRYLIC_TINT_BORDER, ACRYLIC_TINT_FILL,
-                   paint_glass, pal, rgba as glass_rgba, scrollbar_qss, set_accent, set_icon_choice, style_combo_popup, theme_bus,
+                   RADIUS as GLASS_RADIUS, glass_layers,
+                   paint_glass, pal, rgba as glass_rgba, style_scroll_area, set_accent, set_icon_choice, style_combo_popup, theme_bus,
                    apply_tooltip_theme,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
@@ -1075,7 +1075,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.watch_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.watch_scroll.setWidget(self.watch_rows_widget)
         self.watch_scroll.setFixedHeight(5 * 40)
-        self.watch_scroll.setStyleSheet(scrollbar_qss(self.theme))
+        style_scroll_area(self.watch_scroll, self.theme)
         watch_layout.addWidget(self.watch_scroll)
 
         # Rows are created on demand and only hidden when the count shrinks, so typed
@@ -1225,9 +1225,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         for btn in [self.cancel_btn] + self.bg_buttons:
             btn.setStyleSheet(capsule_button_qss(theme))
         self.hint.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
-        self.watch_scroll.setStyleSheet(scrollbar_qss(theme))
-        self.fav_scroll.setStyleSheet(scrollbar_qss(theme))
-        self.body_scroll.setStyleSheet(scrollbar_qss(theme))
+        style_scroll_area(self.watch_scroll, theme)
+        style_scroll_area(self.fav_scroll, theme)
+        style_scroll_area(self.body_scroll, theme)
         for combo in [self.sound_choice_combo] + self.watch_sound_combos + self.fav_sound_combos:
             style_combo_popup(combo, theme)
         self.opacity_val_lbl.setStyleSheet(f"color: {accent_colors()[0]}; font-weight: 600;")
@@ -1422,7 +1422,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             y = geo.center().y() - self.height() // 2
             self.move(x, y)
 
-    RADIUS = 18.0
+    RADIUS = GLASS_RADIUS
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1480,7 +1480,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
 
 class GlassBackgroundCard(QFrame):
     """Liquid-glass main panel: translucent layered fill, specular rim, 20px corners."""
-    RADIUS = 20.0
+    RADIUS = GLASS_RADIUS
 
     def __init__(self, parent=None, theme="dark"):
         super().__init__(parent)
@@ -1489,6 +1489,7 @@ class GlassBackgroundCard(QFrame):
         self.setStyleSheet("QFrame#MainCard { background: transparent; border: none; }")
 
         self.background = QPixmap()
+        self._bg_path, self._bg_scaled = "", None
         self.overlay = 55   # % strength of the frosted dark/light layer over a custom image
 
     def set_theme(self, theme: str):
@@ -1498,10 +1499,13 @@ class GlassBackgroundCard(QFrame):
     def set_background(self, path: str, overlay: int = 55) -> bool:
         """Custom local image (PNG/JPG/WEBP) under the glass; empty path = default glass."""
         self.overlay = max(0, min(100, int(overlay)))
-        pixmap = QPixmap(path) if path and os.path.exists(path) else QPixmap()
-        self.background = pixmap
+        path = path if path and os.path.exists(path) else ""
+        if path != getattr(self, "_bg_path", None):     # a theme switch keeps the decoded image
+            self._bg_path = path
+            self.background = QPixmap(path) if path else QPixmap()
+            self._bg_scaled = None
         self.update()
-        return not pixmap.isNull()
+        return not self.background.isNull()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -1514,23 +1518,20 @@ class GlassBackgroundCard(QFrame):
             painter.save()
             painter.setClipPath(path)
             # Fill the panel: scale to cover, centre, crop the overflow.
-            scaled = self.background.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                            Qt.TransformationMode.SmoothTransformation)
+            if self._bg_scaled is None or self._bg_scaled[0] != self.size():
+                self._bg_scaled = (self.size(), self.background.scaled(
+                    self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation))
+            scaled = self._bg_scaled[1]
             x = (self.width() - scaled.width()) // 2
             y = (self.height() - scaled.height()) // 2
             painter.drawPixmap(x, y, scaled)
-            veil = QColor(ACRYLIC_BASE) if self.theme == "dark" else QColor(248, 250, 255)
+            veil = QColor(glass_layers(self.theme)["base"])
             veil.setAlphaF(self.overlay / 100.0)
             painter.fillPath(path, veil)
             painter.restore()
         paint_glass(painter, rect, radius, self.theme,
                     blurred=win_glass.is_blurred(self) or not self.background.isNull())
-        if self.theme == "light":          # dark Acrylic keeps only its 1px cool hairline
-            glow = QColor(accent_colors()[0])
-            glow.setAlpha(60)
-            painter.setPen(QPen(glow, 1.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
         painter.end()
 
 
@@ -1564,18 +1565,9 @@ class GlassFrame(QFrame):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         accent = QColor(self.accent) if self.accent else None
         radius = win_glass.outer_radius(self, self.radius) if self.fills_window else self.radius
-        light = self.theme == "light"
-        paint_glass(painter, rect, radius, self.theme, tint=accent,
-                    tint_strength=(0.10 if light else 1.0) if accent else 0.0,
-                    blurred=win_glass.is_blurred(self),
+        paint_glass(painter, rect, radius, self.theme, tint=accent, blurred=win_glass.is_blurred(self),
                     surface="window" if self.fills_window else "card", hover=self.hovered)
         if accent is not None:
-            if light:                      # dark: the tinted Acrylic card already has its border
-                ring = QColor(accent)
-                ring.setAlpha(70)
-                painter.setPen(QPen(ring, 1.0))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(rect, radius, radius)
             if self.bar:
                 bar = QRectF(rect.left() + 5, rect.top() + 10, 3.0, max(8.0, rect.height() - 20))
                 painter.setPen(Qt.PenStyle.NoPen)
@@ -1643,12 +1635,10 @@ class DiscordMessageCard(GlassFrame):
             " font-size: 12px; font-weight: 800;")
 
     def refresh_ui(self):
+        """(Re)build the card's content (names, language). A theme switch only recolours."""
         self._clear_layout(self._layout)
+        self.group_badge, self.thumbs, self.link_buttons = None, None, []
         names = DiscordMessageCard.name_cache
-        is_dark = self.theme == "dark"
-        accent = self.accent
-        p = pal(self.theme)
-        text_color, muted_color = p["text"], p["muted"]
 
         provider = DiscordMessageCard.avatar_provider
         pixmap = provider(self.avatar_url) if provider else None
@@ -1665,13 +1655,10 @@ class DiscordMessageCard(GlassFrame):
         author_label = self.author_label = ElidedLabel(self.author_name, min_chars=8)
         author_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         author_label.setToolTip(self.author_name)
-        name_color = QColor(accent).lighter(135).name() if is_dark else QColor(accent).darker(125).name()
-        author_label.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent; border: none;")
         header.addWidget(author_label, 0)
         if self.source != "MEMBER":
-            badge = QLabel(tr("card.group"))
-            badge.setStyleSheet(f"color: {muted_color}; font-size: 9px; font-weight: 700; background: transparent; border: none;")
-            header.addWidget(badge, 0)
+            self.group_badge = QLabel(tr("card.group"))
+            header.addWidget(self.group_badge, 0)
 
         if names is not None:
             where = (names.guild_label(self.guild_id) + " · " if self.guild_id else "") + names.channel_label(self.channel_id)
@@ -1689,14 +1676,12 @@ class DiscordMessageCard(GlassFrame):
             header.addWidget(self.guild_icon_label, 0)
         where_label = self.where_label = ElidedLabel(where, min_chars=6)
         where_label.setToolTip(f"{where}\nServer ID: {self.guild_id or '-'}\nChannel ID: {self.channel_id}")
-        where_label.setStyleSheet(f"color: {muted_color}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent; border: none;")
         header.addWidget(where_label, 1)
 
-        time_label = QLabel(ts["et_compact"])
+        time_label = self.time_label = QLabel(ts["et_compact"])
         time_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         time_label.setToolTip(tr("card.et_tip", time=ts['et_full'], zone=ts['et_zone']))
-        time_label.setStyleSheet(f"color: {muted_color}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent; border: none;")
         header.addWidget(time_label, 0)
         self._layout.addLayout(header)
 
@@ -1722,11 +1707,10 @@ class DiscordMessageCard(GlassFrame):
         if not text_parts:
             text_parts.append(tr("card.no_text") if not self.message.get("attachments") else tr("card.attachment"))
 
-        body = QLabel("\n\n".join(text_parts))
+        body = self.body_label = QLabel("\n\n".join(text_parts))
         body.setTextFormat(Qt.TextFormat.PlainText)
         body.setWordWrap(True)
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        body.setStyleSheet(f"color: {text_color}; font-family: {UI_FONT_CSS}; font-size: 12px; background: transparent; border: none; padding-top: 2px;")
         shrinkable(body)   # long URLs must not force a minimum panel width; wraps instead
         self._layout.addWidget(body)
 
@@ -1740,14 +1724,32 @@ class DiscordMessageCard(GlassFrame):
                 link = QPushButton(f"📎 {filename}")
                 link.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
                 link.setToolTip(tr("card.open_attachment"))
-                link.setStyleSheet(f"text-align: left; color: {'#A5B4FC' if is_dark else '#4338CA'}; background: {glass_rgba(accent, 0.12)};"
-                                   f" border: 1px solid {glass_rgba(accent, 0.30)}; border-radius: 10px; padding: 3px 10px; font-size: 11px;")
                 link.clicked.connect(lambda _, target=url: QDesktopServices.openUrl(QUrl(target)))
                 self._layout.addWidget(link)
+                self.link_buttons.append(link)
+        self.apply_colors()
+
+    def apply_colors(self):
+        """Theme colours of the existing labels: no widget is created or destroyed."""
+        is_dark = self.theme == "dark"
+        accent = self.accent
+        p = pal(self.theme)
+        name_color = QColor(accent).lighter(135).name() if is_dark else QColor(accent).darker(125).name()
+        self.author_label.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent; border: none;")
+        if self.group_badge is not None:
+            self.group_badge.setStyleSheet(f"color: {p['muted']}; font-size: 9px; font-weight: 700; background: transparent; border: none;")
+        self.where_label.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent; border: none;")
+        self.time_label.setStyleSheet(f"color: {p['muted']}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent; border: none;")
+        self.body_label.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; background: transparent; border: none; padding-top: 2px;")
+        for link in self.link_buttons:
+            link.setStyleSheet(f"text-align: left; color: {'#A5B4FC' if is_dark else '#4338CA'}; background: {glass_rgba(accent, 0.12)};"
+                               f" border: 1px solid {glass_rgba(accent, 0.30)}; border-radius: 12px; padding: 3px 10px; font-size: 11px;")
 
     def set_theme(self, theme: str):
         self.theme = theme
-        self.refresh_ui()
+        self.apply_colors()
+        if self.thumbs is not None:
+            self.thumbs.set_theme(theme)
         self.update()
 
 
@@ -1982,7 +1984,7 @@ class _ZoomView(QGraphicsView):
 class ImagePreviewDialog(QDialog):
     """Large image preview: fits the screen, wheel zoom + drag, Esc / × closes,
     "在浏览器打开" and "复制图片"; follows dark/light."""
-    RADIUS = 14.0
+    RADIUS = GLASS_RADIUS
 
     def __init__(self, pixmap, url="", title="", theme="dark", parent=None):
         title = title or tr("img.default")
@@ -2136,19 +2138,19 @@ class FavoriteMessageRow(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        dark = self.theme == "dark"
+        g = glass_layers(self.theme)
         style = SIGNAL_STYLES.get(self.kind)
-        if style:
+        if style:                      # coloured glass + clear 1px border
             fill = QColor(style["color"])
-            fill.setAlphaF(ACRYLIC_TINT_FILL if dark else 34 / 255)
+            fill.setAlphaF(g["tint_fill"])
             rim = QColor(style["color"])
-            rim.setAlphaF(ACRYLIC_TINT_BORDER if dark else 120 / 255)
+            rim.setAlphaF(g["tint_border"])
             painter.setPen(QPen(rim, 1.0))
         else:
-            fill = QColor(ACRYLIC_CARD) if dark else QColor(15, 23, 42, 14)
+            fill = QColor(g["row"])
             painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
-        painter.drawRoundedRect(rect, 9, 9)
+        painter.drawRoundedRect(rect, GLASS_RADIUS, GLASS_RADIUS)
         if style:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(style["color"]))
@@ -2241,27 +2243,19 @@ class PinnedEntryBar(QFrame):
         self.update()
 
     def paintEvent(self, event):
+        """Coloured accent glass with a crisp 1px edge (fainter once stopped out)."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        g = glass_layers(self.theme)
         a = QColor(accent_colors()[0])
-        dark = self.theme == "dark"
-        glow = QColor(a)
-        if dark:     # coloured dark glass + crisp 1px edge
-            glow.setAlphaF(ACRYLIC_TINT_FILL / (2 if self.stopped_out else 1))
-        else:
-            glow.setAlpha(16 if self.stopped_out else 30)
-        painter.setBrush(glow)
+        fill = QColor(a)
+        fill.setAlphaF(g["tint_fill"] / (2 if self.stopped_out else 1))
         rim = QColor(a)
-        rim.setAlpha((90 if self.stopped_out else 170) if dark else (120 if self.stopped_out else 220))
-        painter.setPen(QPen(rim, 1.0 if dark else 1.4))
-        painter.drawRoundedRect(rect, 11, 11)
-        if not self.stopped_out and not dark:
-            halo = QColor(a)
-            halo.setAlpha(60)
-            painter.setPen(QPen(halo, 3.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(-0.5, -0.5, 0.5, 0.5), 12, 12)
+        rim.setAlphaF(0.35 if self.stopped_out else 0.70)
+        painter.setBrush(fill)
+        painter.setPen(QPen(rim, 1.0))
+        painter.drawRoundedRect(rect, GLASS_RADIUS, GLASS_RADIUS)
         painter.end()
 
 
@@ -2438,7 +2432,7 @@ class FavoriteChannelCard(GlassFrame):
         self.mode_switch.set_theme(theme)
         self.title.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent;")
         self.empty_label.setStyleSheet(f"color: {p['subtle']}; font-size: 11px; background: transparent;")
-        self.all_scroll.setStyleSheet(scrollbar_qss(theme))
+        style_scroll_area(self.all_scroll, theme)
         self.pin_bar.set_theme(theme)
         for layout in (self.recent_layout, self.all_layout):
             for i in range(layout.count()):
@@ -2580,14 +2574,14 @@ class FavoritesSection(QFrame):
         self.add_button.setToolTip(tr("fav.add_tip"))
         self.add_button.set_theme(theme)
         self.mode_switch.set_theme(theme)
-        self.scroll.setStyleSheet(scrollbar_qss(theme))
+        style_scroll_area(self.scroll, theme)
         for card in self.cards.values():
             card.set_theme(theme)
 
 
 class AddFavoriteDialog(QDialog):
     """Lightweight glass prompt: Channel ID + optional label."""
-    RADIUS = 16.0
+    RADIUS = GLASS_RADIUS
 
     def __init__(self, parent=None, theme="dark"):
         super().__init__(parent)
@@ -2672,7 +2666,7 @@ class MessageToast(QWidget):
     """Separate new-message pop-up: glass card next to the panel / edge tab.
     Auto-hides after the configured stay time (toast_duration, default 3 min; 0 = until ×).
     Clicking expands the panel; a newer message replaces it with a fresh countdown."""
-    RADIUS = 16.0
+    RADIUS = GLASS_RADIUS
 
     def __init__(self, parent_window, parsed: dict, time_str: str = ""):
         super().__init__()
@@ -3062,7 +3056,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet(scrollbar_qss(self.theme))
+        style_scroll_area(self.scroll, self.theme)
 
         self.signals_container = QWidget()
         self.signals_container.setStyleSheet("background: transparent;")
@@ -3115,7 +3109,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         menu.setStyleSheet(
-            f"QMenu {{ background: {glass_rgba(ACRYLIC_BASE, 0.94) if dark else 'rgba(255, 255, 255, 240)'};"
+            f"QMenu {{ background: {glass_rgba(glass_layers(self.theme)['base'], 0.94)};"
             f" border: 1px solid {p['control_border']}; border-radius: 12px; padding: 5px; }}"
             f" QMenu::item {{ color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px;"
             f" padding: 5px 16px 5px 26px; border-radius: 8px; }}"
@@ -3169,7 +3163,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.market_lbl.setText(schedule_text(self.config))
         self.favorites_section.set_theme(self.theme)
         for card in self.signals_container.findChildren(DiscordMessageCard):
-            card.set_theme(self.theme)
+            card.refresh_ui()             # labels such as "sent an attachment" change language
         self.update_edge_label()
         self.update_header_identity()
         if hasattr(self, "apply_minimum_size"):
@@ -3394,12 +3388,17 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             app.setWindowIcon(icon)
         self.header_icon.refresh_icon()
         self.edge_label.refresh_icon()
-        self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", 55))
-        self.apply_theme_styles()
-        for i in range(self.signals_layout.count()):
-            item = self.signals_layout.itemAt(i)
-            if item and item.widget() and hasattr(item.widget(), "set_theme"):
-                item.widget().set_theme(self.theme)
+        # One refresh, one repaint: existing cards are only recoloured, never rebuilt.
+        self.setUpdatesEnabled(False)
+        try:
+            self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", 55))
+            self.apply_theme_styles()
+            for i in range(self.signals_layout.count()):
+                item = self.signals_layout.itemAt(i)
+                if item and item.widget() and hasattr(item.widget(), "set_theme"):
+                    item.widget().set_theme(self.theme)
+        finally:
+            self.setUpdatesEnabled(True)
         theme_bus().changed.emit(self.theme)
         if icon_changed:
             update_shortcut_icons_async(current_icon_ico())
@@ -3603,7 +3602,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         for btn in self.header_buttons:
             btn.set_theme(self.theme)
         self.recover_btn.setStyleSheet(capsule_button_qss(self.theme, primary=True))
-        self.scroll.setStyleSheet(scrollbar_qss(self.theme))
+        style_scroll_area(self.scroll, self.theme)
         self.favorites_section.set_theme(self.theme)
         self.update_filter_buttons_style()
         self.update_edge_label()
