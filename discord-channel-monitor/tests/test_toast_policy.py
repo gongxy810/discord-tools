@@ -24,7 +24,7 @@ class TestToastPolicy(WindowCase):
         cfg.setdefault("active_hours_enabled", False)
         cfg.setdefault("favorite_channels", [{"channel_id": FAV}])
         w = self.make_window(**cfg)
-        self.addCleanup(lambda: [t.close() for t in list(w._favorite_toasts.values())])
+        self.addCleanup(lambda: [t.close() for t in w.toast_stack()])
         return w
 
     def test_default_ordinary_stay_is_180_seconds(self):
@@ -36,7 +36,6 @@ class TestToastPolicy(WindowCase):
         toast = w._favorite_toasts[FAV]
         self.assertTrue(toast.persistent)
         self.assertTrue(toast.card.highlight)
-        self.assertIsNotNone(toast.card.graphicsEffect())       # red glow
         self.assertFalse(toast.hide_timer.isActive())          # no auto-timeout at all
         # Even an elapsed ordinary stay time leaves it on screen.
         if w._active_toast is not None:
@@ -60,14 +59,16 @@ class TestToastPolicy(WindowCase):
         second = w._favorite_toasts[FAV]
         self.assertIsNot(first, second)
         self.assertEqual(len(w._favorite_toasts), 1)
-        self.assertEqual(second.slot, 0)
+        self.assertEqual(w.toast_stack(), [second])          # took the old one's place
         self.assertIn("STOP OUT", second.preview_label.text())
 
     def test_other_favorite_channel_gets_its_own_slot(self):
         w = self.window(favorite_channels=[{"channel_id": FAV}, {"channel_id": FAV2}])
         w.handle_incoming_signal(msg(5, FAV))
         w.handle_incoming_signal(msg(6, FAV2))
-        self.assertEqual(sorted(t.slot for t in w._favorite_toasts.values()), [0, 1])
+        a, b = w._favorite_toasts[FAV], w._favorite_toasts[FAV2]
+        self.assertEqual(w.toast_stack(), [a, b])
+        self.assertGreaterEqual(b.target_pos.y(), a.target_pos.y() + a.height())
 
     def test_ordinary_member_toast_auto_hides_after_default(self):
         w = self.window()

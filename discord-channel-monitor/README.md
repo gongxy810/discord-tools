@@ -40,8 +40,10 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - Set your own active hours (for example `08:00–17:00` ET).
 - **Quiet hours**: the connection stays up and new messages are recorded silently on the panel.
 - **Active hours**: new messages also appear in a separate pop-up.
-  - **Favorite channels** (Current entry, TRIM, STOP OUT …): the pop-up has a red border and glow and **never times out**. It closes only when you click ×. A newer message from the same channel replaces it instead of stacking; different Favorite channels stack below each other.
-  - **Ordinary member messages**: the pop-up hides after **3 minutes (180 s) by default**. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×. This setting does not affect Favorite pop-ups.
+  - **Favorite channels** (Current entry, TRIM, STOP OUT …): the pop-up has a red border with a soft inner glow and **never times out**. It closes only when you click ×. A newer message from the same channel replaces it in place; different Favorite channels stack below each other.
+  - **Ordinary member messages**: the pop-up hides after **3 minutes (180 s) by default**. Up to 3 are shown at once, newest first.
+  - **Stacking:** all pop-ups form one column next to the panel (or the edge tab). Favorite pop-ups always come first, and ordinary pop-ups always start below the last Favorite one, with an 8 px gap. Nothing can cover a Favorite pop-up's text or its × button. Whenever a pop-up appears, is replaced, times out or is closed, the column re-stacks with a short slide, leaving no gaps or overlaps.
+  - **Glass:** every pop-up is a see-through glass window with the native Windows acrylic blur and the Light / Dark theme tint, matching the main panel. The desktop shows through, while the text stays high-contrast. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×. This setting does not affect Favorite pop-ups.
 - The message list shows the newest 300 cards (older ones stay in the local history). Cards are built once; name and language updates only change their text, so the list never flickers into avatar-only cards.
 
 ### 5. Sound alerts (8 built-in tones, your own sounds, one tone per row)

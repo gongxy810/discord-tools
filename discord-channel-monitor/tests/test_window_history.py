@@ -235,7 +235,7 @@ class TestWindowHistory(unittest.TestCase):
     def test_quiet_hours_mute_toast_but_keep_message_and_status(self):
         shown = []
         self.window.show_toast_popup = ui.DiscordChannelMonitorWindow.show_toast_popup.__get__(self.window)
-        with patch.object(ui, 'MessageToast', side_effect=lambda *a, **k: shown.append(a) or __import__('unittest.mock').mock.Mock()):
+        with patch.object(ui, 'MessageToast', side_effect=lambda *a, **k: shown.append(a) or __import__('unittest.mock').mock.Mock(**{'height.return_value': 76}), SIZE=ui.MessageToast.SIZE):
             self.window.config.update(active_hours_enabled=True, active_start='00:00', active_end='00:01', quiet_hide_toast=True)
             self.window.handle_incoming_signal(self.member_message(1, '777', 'alice'))
             self.assertEqual(shown, [])
