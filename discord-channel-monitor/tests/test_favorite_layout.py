@@ -68,7 +68,7 @@ class TestFavoriteHeader(FavoriteLayoutCase):
     def test_title_and_switch_left_of_plus(self):
         w = self.make_window()
         section = w.favorites_section
-        self.assertEqual(section.title.text(), "⭐ Favorite")
+        self.assertEqual(section.title.text(), "⭐ 收藏")
         self.settle(w, 700)
         switch, plus = section.mode_switch, section.add_button
         self.assertEqual([b.text().split()[0] for b in switch.buttons.values()], ["折叠", "3个", "全部"])

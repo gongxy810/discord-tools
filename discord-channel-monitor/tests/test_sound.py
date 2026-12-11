@@ -212,7 +212,7 @@ class TestResolution(unittest.TestCase):
         self.assertEqual(sn.message_sound_choice(WATCH_CFG, message("555", "alice")), "wechat_cute")
 
     def test_default_rows_fall_back_to_global(self):
-        self.assertEqual(sn.message_sound_choice(WATCH_CFG, message("555", "bob")), "wechat_elegant")
+        self.assertEqual(sn.message_sound_choice(WATCH_CFG, message("555", "bob")), sn.MUTE)   # watch default = mute
         self.assertEqual(sn.message_sound_choice(WATCH_CFG, message("900000000000000002", "zed")), "wechat_elegant")
         # favourite on "default" but member watch has its own tone -> the watch's tone
         self.assertEqual(sn.message_sound_choice(WATCH_CFG, message("900000000000000002", "alice")), "wechat_cute")
@@ -228,7 +228,7 @@ class TestResolution(unittest.TestCase):
         watches = normalize_watches([{"guild_id": "1", "members": "a", "sound": "wechat_blocks"},
                                      {"guild_id": "1", "members": "b", "sound": "default"}], 0)
         self.assertEqual(watches[0]["sound"], "wechat_blocks")
-        self.assertNotIn("sound", watches[1])
+        self.assertEqual(watches[1]["sound"], "default")      # explicit "global" kept (missing = mute)
 
     def test_sound_path_builtin_custom_and_fallback(self):
         lib, tmp = temp_library(self)
@@ -457,10 +457,10 @@ class TestSettingsSound(WindowCase):
         self.assertEqual(dlg.fav_sound_combos[0].currentData(), "wechat_crisp")
         self.assertEqual(dlg.fav_sound_combos[1].currentText(), "默认 (跟随全局)")
         self.assertEqual(dlg.watch_sound_combos[0].currentData(), "wechat_cute")
-        self.assertEqual(dlg.watch_sound_combos[1].currentData(), "default")
-        self.assertEqual(dlg.watch_sound_combos[1].count(), 9)
+        self.assertEqual(dlg.watch_sound_combos[1].currentData(), "mute")     # member watch default
+        self.assertEqual(dlg.watch_sound_combos[1].count(), 10)
         dlg.watch_sound_combos[1].setCurrentIndex(dlg.watch_sound_combos[1].findData("wechat_playful"))
-        dlg.fav_sound_combos[0].setCurrentIndex(0)                  # back to follow global
+        dlg.fav_sound_combos[0].setCurrentIndex(dlg.fav_sound_combos[0].findData("default"))   # back to global
         settings = dlg.get_settings()
         self.assertEqual(settings["member_watches"][1]["sound"], "wechat_playful")
         self.assertEqual(settings["member_watches"][0]["sound"], "wechat_cute")
@@ -550,9 +550,12 @@ class TestSoundResetAndPopups(WindowCase):
         self.assertEqual({k: settings[k] for k in ui.SOUND_DEFAULTS},
                          {"sound_enabled": True, "sound_quiet_mute": True, "sound_volume": 70,
                           "sound_choice": "wechat_default"})
-        for combo in dlg.watch_sound_combos + dlg.fav_sound_combos:
+        for combo in dlg.watch_sound_combos:
+            self.assertEqual(combo.currentData(), "mute")
+        for combo in dlg.fav_sound_combos:
             self.assertEqual(combo.currentData(), "default")
-        self.assertTrue(all("sound" not in r for r in settings["member_watches"] + settings["favorite_channels"]))
+        self.assertTrue(all(r["sound"] == "mute" for r in settings["member_watches"]))
+        self.assertTrue(all("sound" not in r for r in settings["favorite_channels"]))
         # the watch / favourite rows themselves are untouched
         self.assertEqual(settings["favorite_channels"][0]["channel_id"], FAV)
         self.assertEqual(settings["member_watches"][0]["members"], "alice")
