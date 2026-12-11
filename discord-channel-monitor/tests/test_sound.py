@@ -76,6 +76,24 @@ class TestBuiltinTones(unittest.TestCase):
         blobs = {Path(sn.builtin_path(c)).read_bytes() for c in sn.BUILTIN_SOUNDS}
         self.assertEqual(len(blobs), 8)
 
+    def test_tones_differ_in_rhythm_register_or_length(self):
+        """No two built-ins share (onset count, pitch octave, length): each is recognisable."""
+        import hashlib
+        import math
+        from tools import generate_notify_sounds as gen
+
+        def signature(style):
+            duration, notes = gen.STYLES[style]
+            onsets = len({round(n[0], 3) for n in notes})
+            octave = round(math.log2(sum(n[1] for n in notes) / len(notes)))
+            return onsets, octave, int(duration * 10 + 0.5)
+
+        sigs = {style: signature(style) for style in gen.STYLES}
+        self.assertEqual(len(set(sigs.values())), len(sigs), sigs)
+        # "Chat - Classic" (wechat_default) keeps its original sound.
+        digest = hashlib.md5(Path(sn.builtin_path("wechat_default")).read_bytes()).hexdigest()
+        self.assertEqual(digest, "ea17fb4993b106a11ac5609e258129a8")
+
     def test_generator_is_deterministic(self):
         from tools import generate_notify_sounds as gen
         with tempfile.TemporaryDirectory() as tmp:
@@ -328,7 +346,7 @@ class TestI18nKeys(unittest.TestCase):
         names = [i18n.STRINGS["zh"][f"sound.{c}"] for c in sn.BUILTIN_SOUNDS]
         self.assertEqual(names, ["微信-默认", "微信-积木", "微信-可爱", "微信-空灵",
                                  "微信-俏皮", "微信-清脆", "微信-灵动", "微信-优雅"])
-        self.assertEqual(i18n.STRINGS["zh"]["sound.follow"], "默认 (跟随全局)")
+        self.assertEqual(i18n.STRINGS["zh"]["sound.follow"], "默认 (全局: {name})")
 
 
 # ------------------------------------------------------------------ window + settings
@@ -455,7 +473,7 @@ class TestSettingsSound(WindowCase):
         w = self.make_window(**WATCH_CFG)
         dlg = self.dialog(w)
         self.assertEqual(dlg.fav_sound_combos[0].currentData(), "wechat_crisp")
-        self.assertEqual(dlg.fav_sound_combos[1].currentText(), "默认 (跟随全局)")
+        self.assertEqual(dlg.fav_sound_combos[1].currentText(), "默认 (全局: 微信-优雅)")
         self.assertEqual(dlg.watch_sound_combos[0].currentData(), "wechat_cute")
         self.assertEqual(dlg.watch_sound_combos[1].currentData(), "mute")     # member watch default
         self.assertEqual(dlg.watch_sound_combos[1].count(), 10)
@@ -531,7 +549,7 @@ class TestSettingsSound(WindowCase):
         self.assertEqual(dlg.sound_manage_btn.text(), "Manage / import sounds")
         self.assertEqual(dlg.row_labels["sound_choice"].text(), "Default tone:")
         self.assertEqual(dlg.sound_choice_combo.currentText(), "Chat - Elegant")
-        self.assertEqual(dlg.fav_sound_combos[1].currentText(), "Default (global)")
+        self.assertEqual(dlg.fav_sound_combos[1].currentText(), "Default (global: Chat - Elegant)")
         self.assertEqual(dlg.fav_sound_combos[0].currentData(), "wechat_crisp")     # value kept
         w.set_ui_language("fr")
         self.assertEqual(dlg.watch_sound_combos[0].currentText(), "Chat - Mignon")

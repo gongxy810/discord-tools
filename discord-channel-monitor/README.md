@@ -46,15 +46,25 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 
 ### 5. Sound alerts (8 built-in tones, your own sounds, one tone per row)
 - **8 built-in chat-style tones**, all soft and click-free (0.2–0.45 s), synthesized locally by `tools/generate_notify_sounds.py` into `assets/sounds/`:
-  Classic (default), Blocks (wooden marimba), Cute (rising bubbles), Ethereal (wind chime), Playful (bouncy double hop), Crisp (glass / water drop), Lively (three-note arpeggio), Elegant (electric-piano chord).
+  each differs in register, rhythm, pitch contour and timbre, so you can tell them apart by ear:
+  - **Classic** (default): soft rounded two-note tone, mid-high.
+  - **Blocks**: low wooden marimba knocks, same note twice then a step down.
+  - **Cute**: one big upward "bloop" slide plus a tiny high pip.
+  - **Ethereal**: one soft, shimmering high bell with a long tail.
+  - **Playful**: four quick staccato hops, down then up.
+  - **Crisp**: a single, very short, very high glassy tick.
+  - **Lively**: a fast rising four-note arpeggio (C6 E6 G6 C7).
+  - **Elegant**: a low, warm strummed electric-piano chord.
 - **Your own sounds**: Settings → **Manage / import sounds** adds as many local sounds as you like (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.flac`), each with a name, preview and delete.
   - A short `.wav` is copied as-is.
   - Other formats or long audio are cut: enter a start time (e.g. `00:05`) and a length (default 2.5 s, 0.5–10 s). Long `.wav` files are cut without extra software; other formats need [ffmpeg](https://ffmpeg.org/) on your PATH. Without it you get a clear message, never a crash.
   - Imported sounds are stored in `~/.local/state/dennis-tape-monitor/custom_sounds/` and appear in every tone drop-down.
-- **One tone per row**: every ⭐ Favorite channel row and every server + member row in Settings has a small tone drop-down with **Mute**, **Default (global)** and every built-in or imported sound.
+- **One tone per row**: every ⭐ Favorite channel row and every server + member row in Settings has a small tone drop-down with **Mute**, **Default (global: …)** and every built-in or imported sound.
+  - **Default (global: …)** names the global tone it follows, e.g. `Default (global: Chat - Classic)`, and updates as soon as you change the global tone. It is not a separate copy of that tone.
   - **Mute** plays nothing for that row, not even the global tone.
   - **Defaults:** Favorite channels ring with the global tone; server + member watches are **muted**. A member row saved by an older version without its own tone counts as muted; pick **Default (global)** to hear it again.
   - If a message hits both a Favorite channel and a member watch, the Favorite row decides. A muted member watch never silences a Favorite channel.
+  - Each section has its own **Mute All** and **Reset** buttons. In server + member watches, Reset sets every row to Mute; in Favorite channels, Reset sets every row to Default (global). The buttons only change the dialog; **Save** applies them.
 - **Global settings**: on/off switch, quiet-hours mute (on by default), volume (70% by default) with **Preview**, and the global default tone (picking one plays it once). **Reset** puts all of it back to the defaults and sets Favorite rows to **Default (global)** and member rows to **Mute**.
 - **One-click mute**: the speaker button in the top bar (next to the language button) mutes or unmutes all alert sounds at once; it stays in sync with the switch in Settings.
 - History loaded at startup never rings, and a 1.5-second cooldown makes a burst of messages ring once.

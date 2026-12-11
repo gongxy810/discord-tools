@@ -74,7 +74,7 @@ def toast_duration_ms(cfg: dict) -> int:
     return max(0, minutes) * 60_000
 
 
-SETTINGS_MIN_SIZE = (520, 420)
+SETTINGS_MIN_SIZE = (600, 420)     # widest settings row (member watch + tone) still fits
 SETTINGS_DEFAULT_SIZE = (600, 760)
 
 
@@ -593,15 +593,15 @@ def sound_choice_items(library) -> list:
     return items + [(cid, tr("sound.custom", name=name)) for cid, name in library.choices()]
 
 
-def fill_sound_combo(combo, library, current, follow=False):
+def fill_sound_combo(combo, library, current, follow=False, global_name=""):
     """(Re)fill a tone drop-down keeping `current`. Per-row combos (follow=True) start with
-    "Mute" and "Default (global)"; an unknown / deleted tone falls back to "follow global"
+    "Mute" and "Default (global: <global_name>)"; an unknown / deleted tone falls back to "follow global"
     (per-row combos) or the default built-in (the global combo)."""
     combo.blockSignals(True)
     combo.clear()
     if follow:
         combo.addItem(tr("sound.mute"), SOUND_MUTE)
-        combo.addItem(tr("sound.follow"), SOUND_FOLLOW_GLOBAL)
+        combo.addItem(tr("sound.follow", name=global_name), SOUND_FOLLOW_GLOBAL)
     for sid, name in sound_choice_items(library):
         combo.addItem(name, sid)
     index = combo.findData(current)
@@ -1007,6 +1007,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         fill_sound_combo(self.sound_choice_combo, self.sound_library, sound["sound_choice"], follow=False)
         style_combo_popup(self.sound_choice_combo, self.theme)
         self.sound_choice_combo.activated.connect(lambda *_: self.preview_sound())
+        self.sound_choice_combo.currentIndexChanged.connect(self._relabel_follow_items)
         self.sound_manage_btn = QPushButton(tr("settings.sound_manage"))
         self.sound_manage_btn.clicked.connect(self.open_sound_library)
         sound_choice_row = QHBoxLayout()
@@ -1074,6 +1075,11 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         count_row.addWidget(self.watch_count_spin)
         count_row.addStretch()
         watch_layout.addLayout(count_row)
+        watch_sound_row = QHBoxLayout()            # own row: fits the narrowest dialog
+        watch_sound_row.addStretch()
+        self.watch_mute_all_btn, self.watch_reset_btn = self._row_sound_buttons(
+            watch_sound_row, lambda: self.watch_sound_combos, WATCH_DEFAULT_SOUND, "settings.watch_reset_tip")
+        watch_layout.addLayout(watch_sound_row)
 
         self.watch_rows_widget = QWidget()
         self.watch_rows_widget.setObjectName("WatchRows")
@@ -1122,6 +1128,11 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         fav_count_row.addWidget(self.fav_count_spin)
         fav_count_row.addStretch()
         fav_layout.addLayout(fav_count_row)
+        fav_sound_row = QHBoxLayout()            # own row: fits the narrowest dialog
+        fav_sound_row.addStretch()
+        self.fav_mute_all_btn, self.fav_reset_btn = self._row_sound_buttons(
+            fav_sound_row, lambda: self.fav_sound_combos, FAVORITE_DEFAULT_SOUND, "settings.fav_reset_tip")
+        fav_layout.addLayout(fav_sound_row)
         self.fav_rows_widget = QWidget()
         self.fav_rows_widget.setObjectName("FavRows")
         self.fav_rows_widget.setStyleSheet("QWidget#FavRows { background: transparent; }")
@@ -1194,6 +1205,12 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.sound_preview_btn.setText(tr("settings.sound_preview"))
         self.sound_manage_btn.setText(tr("settings.sound_manage"))
         self.sound_reset_btn.setText(tr("settings.sound_reset"))
+        for mute_btn, reset_btn, tip in ((self.watch_mute_all_btn, self.watch_reset_btn, "settings.watch_reset_tip"),
+                                         (self.fav_mute_all_btn, self.fav_reset_btn, "settings.fav_reset_tip")):
+            mute_btn.setText(tr("settings.rows_mute_all"))
+            mute_btn.setToolTip(tr("settings.rows_mute_all_tip"))
+            reset_btn.setText(tr("settings.sound_reset"))
+            reset_btn.setToolTip(tr(tip))
         self.refresh_sound_combos()
         self.bg_reset_btn.setText(tr("settings.bg_reset"))
         self._update_bg_label()
@@ -1281,15 +1298,45 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.sound_quiet_check.setChecked(SOUND_DEFAULTS["sound_quiet_mute"])
         self.sound_volume_slider.setValue(SOUND_DEFAULTS["sound_volume"])
         self.sound_choice_combo.setCurrentIndex(max(0, self.sound_choice_combo.findData(SOUND_DEFAULT_CHOICE)))
-        for combos, value in ((self.watch_sound_combos, WATCH_DEFAULT_SOUND), (self.fav_sound_combos, FAVORITE_DEFAULT_SOUND)):
-            for combo in combos:
-                combo.setCurrentIndex(max(0, combo.findData(value)))
+        self.set_row_sounds(self.watch_sound_combos, WATCH_DEFAULT_SOUND)
+        self.set_row_sounds(self.fav_sound_combos, FAVORITE_DEFAULT_SOUND)
+
+    def _row_sound_buttons(self, row, combos, default, reset_tip):
+        """「全部静音」 + 「重置」 for one section's tone drop-downs. They only change the
+        dialog's controls; Save persists them (Cancel keeps the old values)."""
+        buttons = []
+        for text, tip, value in (("settings.rows_mute_all", "settings.rows_mute_all_tip", SOUND_MUTE),
+                                 ("settings.sound_reset", reset_tip, default)):
+            button = QPushButton(tr(text))
+            button.setToolTip(tr(tip))
+            button.clicked.connect(lambda *_, v=value: self.set_row_sounds(combos(), v))
+            row.addWidget(button)
+            buttons.append(button)
+        self.bg_buttons += buttons
+        return buttons
+
+    @staticmethod
+    def set_row_sounds(combos, value):
+        for combo in combos:
+            combo.setCurrentIndex(max(0, combo.findData(value)))
+
+    def _global_tone_name(self) -> str:
+        return self.sound_choice_combo.currentText()
+
+    def _relabel_follow_items(self, *_):
+        """Row drop-downs name the global tone they follow; kept in step with the global combo."""
+        text = tr("sound.follow", name=self._global_tone_name())
+        for combo in self.watch_sound_combos + self.fav_sound_combos:
+            index = combo.findData(SOUND_FOLLOW_GLOBAL)
+            if index >= 0:
+                combo.setItemText(index, text)
 
     def _make_row_sound_combo(self, current):
         combo = QComboBox()
-        combo.setFixedWidth(118)
+        combo.setFixedWidth(150)
+        combo.view().setMinimumWidth(240)          # the popup shows the full "Default (global: …)"
         combo.setToolTip(tr("settings.row_sound_tip"))
-        fill_sound_combo(combo, self.sound_library, current, follow=True)
+        fill_sound_combo(combo, self.sound_library, current, follow=True, global_name=self._global_tone_name())
         style_combo_popup(combo, self.theme)
         combo.activated.connect(lambda *_, c=combo: c.currentData() != SOUND_MUTE and self.preview_sound(c.currentData()))
         return combo
@@ -1299,7 +1346,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         fill_sound_combo(self.sound_choice_combo, self.sound_library,
                          self.sound_choice_combo.currentData(), follow=False)
         for combo in self.watch_sound_combos + self.fav_sound_combos:
-            fill_sound_combo(combo, self.sound_library, combo.currentData(), follow=True)
+            fill_sound_combo(combo, self.sound_library, combo.currentData(), follow=True,
+                             global_name=self._global_tone_name())
 
     def open_sound_library(self):
         dlg = SoundLibraryDialog(self, self.sound_library, self._sound_preview, self.sound_config, self.theme)
