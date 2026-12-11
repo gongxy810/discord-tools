@@ -1637,10 +1637,14 @@ class GlassFrame(QFrame):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(accent)
                 painter.drawRoundedRect(bar, 1.5, 1.5)
-            if self.highlight:
+            if self.highlight:            # 2px accent border + soft inner glow (inside the blur)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(accent, 2.0))
-                painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius, radius)
+                for inset, width, alpha in ((5.0, 6.0, 40), (3.0, 3.0, 90), (1.0, 2.0, 255)):
+                    glow = QColor(accent)
+                    glow.setAlpha(alpha)
+                    painter.setPen(QPen(glow, width))
+                    painter.drawRoundedRect(rect.adjusted(inset, inset, -inset, -inset),
+                                            max(1.0, radius - inset + 1), max(1.0, radius - inset + 1))
         painter.end()
 
 
@@ -2738,13 +2742,14 @@ class AddFavoriteDialog(QDialog):
 
 
 class MessageToast(QWidget):
-    """Separate new-message pop-up: glass card next to the panel / edge tab.
-    Ordinary pop-ups hide after `duration_ms` (0 = until ×); a persistent one (Favorite
-    channel: Current entry, TRIM, STOP OUT …) has a red highlight and glow, no timer, and
-    leaves only by × or when a newer message of the same channel replaces it.
-    Clicking expands the panel."""
+    """Separate new-message pop-up: a see-through glass window (native acrylic blur, theme
+    tint) next to the panel / edge tab. Ordinary pop-ups hide after `duration_ms`
+    (0 = until ×); a persistent one (Favorite channel: Current entry, TRIM, STOP OUT …)
+    has a red highlight border with an inner glow, no timer, and leaves only by × or when
+    a newer message of the same channel replaces it. The main window stacks all pop-ups
+    (layout_toasts); clicking one expands the panel."""
     RADIUS = GLASS_RADIUS
-    GLOW = 10              # margin around the card for the persistent glow
+    SIZE = (372, 76)
     closed = pyqtSignal()
 
     def __init__(self, parent_window, parsed: dict, time_str: str = "", persistent=False, duration_ms=0):
@@ -2752,7 +2757,8 @@ class MessageToast(QWidget):
         self.parent_window = parent_window
         self.parsed = parsed
         self.persistent = bool(persistent)
-        self.slot = 0                       # stacking position (persistent pop-ups)
+        self.target_pos = None              # where the window's stack layout wants it
+        self._slide = None
         self.theme = getattr(parent_window, "theme", "dark")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
                             Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
@@ -2762,18 +2768,13 @@ class MessageToast(QWidget):
         p = pal(self.theme)
 
         main_layout = QVBoxLayout(self)
-        glow = self.GLOW if self.persistent else 0
-        main_layout.setContentsMargins(glow, glow, glow, glow)
+        main_layout.setContentsMargins(0, 0, 0, 0)
         accent_color = FAVORITE_TOAST_ACCENT if self.persistent else (parsed.get("accent") or accent_colors()[0])
+        # The card IS the window surface: blurred desktop shows through (no opaque layer,
+        # no margin outside the blur).
         self.card = card = GlassFrame(self, theme=self.theme, accent=accent_color,
-                                      radius=self.RADIUS, fills_window=not self.persistent)
-        if self.persistent:
-            card.highlight = True
-            effect = QGraphicsDropShadowEffect(card)
-            effect.setBlurRadius(22)
-            effect.setOffset(0, 0)
-            effect.setColor(QColor(239, 68, 68, 200))
-            card.setGraphicsEffect(effect)
+                                      radius=self.RADIUS, fills_window=True)
+        card.highlight = self.persistent
         layout = QVBoxLayout(card)
         layout.setContentsMargins(18, 10, 12, 10)
         layout.setSpacing(4)
@@ -2814,8 +2815,7 @@ class MessageToast(QWidget):
         layout.addLayout(row2)
         main_layout.addWidget(card)
 
-        self.setFixedSize(372 + 2 * glow, 76 + 2 * glow)
-        self.position_near_parent()
+        self.setFixedSize(*self.SIZE)
         theme_bus().changed.connect(self.apply_theme)
         language_bus().changed.connect(self.retranslate)
         self.hide_timer = QTimer(self)
@@ -2850,23 +2850,23 @@ class MessageToast(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self.persistent:        # the glow margin must stay clear, not blurred
-            win_glass.apply(self, self.theme)
+        win_glass.apply(self, self.theme)
         QTimer.singleShot(20, lambda: self.raise_() if self.isVisible() else None)
 
-    def position_near_parent(self):
-        screen = self.parent_window.screen() or QApplication.primaryScreen()
-        geo = screen.availableGeometry() if screen else QRect(0, 0, 1440, 900)
-        is_left = self.parent_window.is_left_dock()
-        if getattr(self.parent_window, "_compact", True):
-            x = geo.left() + EdgeTab.WIDTH + 8 if is_left else geo.right() - EdgeTab.WIDTH - self.width() - 8
-        elif is_left:
-            x = min(self.parent_window.x() + self.parent_window.width() + 10, geo.right() - self.width() - 10)
-        else:
-            x = max(geo.left() + 10, self.parent_window.x() - self.width() - 10)
-        y = self.parent_window.y() + self.slot * (self.height() + 6)
-        y = max(geo.top() + 10, min(y, geo.bottom() - self.height() - 10))
-        self.move(x, y)
+    def place(self, pos: QPoint, animate=True):
+        """Move to `pos`; a visible pop-up slides there (120 ms) so a re-stack leaves no trail."""
+        self.target_pos = QPoint(pos)
+        if self._slide is not None:
+            self._slide.stop()
+        if not animate or not self.isVisible() or self.pos() == pos:
+            self.move(pos)
+            return
+        from PyQt6.QtCore import QPropertyAnimation, QEasingCurve
+        self._slide = QPropertyAnimation(self, b"pos", self)
+        self._slide.setDuration(120)
+        self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide.setEndValue(pos)
+        self._slide.start()
 
     def closeEvent(self, event):
         super().closeEvent(event)
@@ -2913,8 +2913,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._closing = False
         self.dc_client = None
         self.seen_message_ids = set()
-        self._active_toast = None       # ordinary member pop-up (one at a time, auto-hides)
-        self._favorite_toasts = {}      # channel_id -> persistent Favorite pop-up
+        self._favorite_toasts = {}      # channel_id -> persistent Favorite pop-up (top group, arrival order)
+        self._toasts = []               # ordinary pop-ups, newest first (below every Favorite one)
         self.history = HistoryStore(HISTORY_DB_PATH)
         self.names = NameCache(NAMES_PATH)
         self.sound = SoundNotifier()       # new-message tone (live messages only)
@@ -3875,11 +3875,15 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
     def moveEvent(self, event):
         super().moveEvent(event)
+        if getattr(self, "_toasts", None) is not None:
+            self.layout_toasts(animate=False)        # pop-ups follow the panel
         if not self._compact and not self._changing_geometry and hasattr(self, "_size_save_timer"):
             self._size_save_timer.start()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if getattr(self, "_toasts", None) is not None:
+            self.layout_toasts(animate=False)
         if hasattr(self, "favorites_section") and not self._compact:
             self.favorites_section.set_max_height(self.height() * 0.45)
         if not self._compact and not self._changing_geometry and hasattr(self, "_size_save_timer"):
@@ -3985,10 +3989,19 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         except Exception:
             return datetime.now(NY_TZ).strftime("%m-%d %H:%M:%S")
 
+    TOAST_GAP = 8              # px between stacked pop-ups
+    MAX_ORDINARY_TOASTS = 3
+
+    @property
+    def _active_toast(self):
+        """Newest ordinary pop-up (None if there is none)."""
+        return self._toasts[0] if self._toasts else None
+
     def show_toast_popup(self, parsed: dict, time_str: str, force: bool = False, persistent: bool = False):
-        """Ordinary pop-up: replaces the previous ordinary one, hides after toast_duration.
-        Persistent (Favorite channel): one per channel, replaced by that channel's next
-        message, no timer; closed only by ×."""
+        """Persistent (Favorite channel): one per channel, replaced in place by that channel's
+        next message, no timer, closed only by ×. Ordinary: newest on top of its group, hides
+        after toast_duration, at most MAX_ORDINARY_TOASTS. Favorite pop-ups always sit above
+        ordinary ones; every change re-stacks them without overlap (layout_toasts)."""
         if self._closing:
             return
         if not force and not toasts_allowed(self.config):
@@ -3996,32 +4009,57 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         try:
             if persistent:
                 channel_id = str(parsed.get("channel_id") or "")
-                old = self._favorite_toasts.pop(channel_id, None)
-                slot = old.slot if old is not None else self._free_toast_slot()
+                toast = MessageToast(self, parsed, time_str, persistent=True)
+                old = self._favorite_toasts.get(channel_id)
+                self._favorite_toasts[channel_id] = toast       # same key: keeps its place in the stack
                 if old is not None:
                     old.close()
-                toast = MessageToast(self, parsed, time_str, persistent=True)
-                toast.slot = slot
-                toast.position_near_parent()
                 toast.closed.connect(lambda c=channel_id, t=toast: self._forget_favorite_toast(c, t))
-                self._favorite_toasts[channel_id] = toast
             else:
-                if self._active_toast is not None:
-                    self._active_toast.close()
-                toast = self._active_toast = MessageToast(self, parsed, time_str, duration_ms=toast_duration_ms(self.config))
-                toast.slot = self._free_toast_slot()
-                toast.position_near_parent()
+                toast = MessageToast(self, parsed, time_str, duration_ms=toast_duration_ms(self.config))
+                self._toasts.insert(0, toast)
+                for extra in self._toasts[self.MAX_ORDINARY_TOASTS:]:
+                    extra.close()
+                toast.closed.connect(lambda t=toast: self._forget_toast(t))
+            self.layout_toasts()
             toast.show()
         except Exception as e:
             print(f"[DiscordChannelMonitor] Failed to show toast: {e}", file=sys.stderr)
 
-    def _free_toast_slot(self) -> int:
-        used = {t.slot for t in self._favorite_toasts.values()}
-        return next(i for i in range(len(used) + 1) if i not in used)
+    def toast_stack(self) -> list:
+        """Live pop-ups top to bottom: every Favorite one, then the ordinary ones."""
+        return [*self._favorite_toasts.values(), *self._toasts]
+
+    def layout_toasts(self, animate=True):
+        """Stack all pop-ups in one column next to the panel / edge tab: each starts below the
+        previous one's real height + TOAST_GAP, so none can cover another (or its ×)."""
+        stack = self.toast_stack()
+        if not stack:
+            return
+        screen = self.screen() or QApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen else QRect(0, 0, 1440, 900)
+        width = MessageToast.SIZE[0]
+        if self._compact:
+            x = geo.left() + EdgeTab.WIDTH + 8 if self.is_left_dock() else geo.right() - EdgeTab.WIDTH - width - 8
+        elif self.is_left_dock():
+            x = min(self.x() + self.width() + 10, geo.right() - width - 10)
+        else:
+            x = max(geo.left() + 10, self.x() - width - 10)
+        total = sum(t.height() for t in stack) + self.TOAST_GAP * (len(stack) - 1)
+        y = max(geo.top() + 10, min(self.y(), geo.bottom() - total - 10))
+        for toast in stack:
+            toast.place(QPoint(x, y), animate)
+            y += toast.height() + self.TOAST_GAP
 
     def _forget_favorite_toast(self, channel_id, toast):
         if self._favorite_toasts.get(channel_id) is toast:
             del self._favorite_toasts[channel_id]
+            self.layout_toasts()
+
+    def _forget_toast(self, toast):
+        if toast in self._toasts:
+            self._toasts.remove(toast)
+            self.layout_toasts()
 
     def _stop_monitoring(self):
         self._history_cancel.set()
@@ -4397,14 +4435,13 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             timer = getattr(self, name, None)
             if timer:
                 timer.stop()
-        for toast in [self._active_toast, *self._favorite_toasts.values()]:
-            if toast is not None:
-                try:
-                    toast.close()
-                except RuntimeError:
-                    pass
-        self._active_toast = None
+        for toast in self.toast_stack():
+            try:
+                toast.close()
+            except RuntimeError:
+                pass
         self._favorite_toasts = {}
+        self._toasts = []
         client = self.dc_client
         self._stop_monitoring()
         if client is not None and getattr(client, "_thread", None) is not None:
