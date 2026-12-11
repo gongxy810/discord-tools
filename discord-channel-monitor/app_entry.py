@@ -53,7 +53,10 @@ if "--smoke-test" in sys.argv:
     for code, expected in (("en", "Settings"), ("fr", "Paramètres"), ("zh", "设置")):
         i18n.set_language(code)
         assert i18n.tr("tip.settings") == expected
-    print("SMOKE_OK: Qt, glass UI, message card, icon, blur fallback, options alert parser, favourite channels, signals, image thumbnails, languages zh/en/fr")
+    import sound_notifier
+    assert os.path.isfile(sound_notifier.DEFAULT_SOUND)
+    assert sound_notifier.SoundNotifier().notify({}) is False      # offscreen: silent, no error
+    print("SMOKE_OK: Qt, glass UI, message card, icon, blur fallback, options alert parser, favourite channels, signals, image thumbnails, languages zh/en/fr, sound alert")
 else:
     from ui_window import main
     main()

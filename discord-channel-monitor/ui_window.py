@@ -34,6 +34,7 @@ from glass import (ACCENTS, BRAND_A, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
+from sound_notifier import DEFAULTS as SOUND_DEFAULTS, SoundNotifier, sound_settings
 from i18n import (LANGUAGES, SHORT_NAMES, language, language_bus, normalize_language, set_language, tr,
                   translate_status)
 from shortcut_icons import update_shortcut_icons_async
@@ -201,6 +202,7 @@ def load_config() -> dict:
         "bg_image": "",
         "bg_overlay": 55,
         "language": "zh",
+        **SOUND_DEFAULTS,
         "favorite_channels": [],
         "favorite_slots": 5,
         "favorite_pins": {},
@@ -728,12 +730,50 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         cur_dock = self.config.get("dock_edge", "left")
         self.dock_combo.setCurrentIndex(0 if cur_dock == "left" else 1)
 
+        # 声音提醒: switch, quiet-hours mute, volume + 试听, tone file (default / custom .wav)
+        sound = sound_settings(self.config)
+        self.sound_enable_check = QCheckBox(tr("settings.sound_enable"))
+        self.sound_enable_check.setChecked(sound["sound_enabled"])
+        self.sound_quiet_check = QCheckBox(tr("settings.sound_quiet"))
+        self.sound_quiet_check.setChecked(sound["sound_quiet_mute"])
+        self.sound_volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.sound_volume_slider.setRange(0, 100)
+        self.sound_volume_slider.setValue(sound["sound_volume"])
+        self.sound_volume_lbl = QLabel(f"{sound['sound_volume']}%")
+        self.sound_volume_lbl.setFixedWidth(36)
+        self.sound_volume_slider.valueChanged.connect(lambda v: self.sound_volume_lbl.setText(f"{v}%"))
+        self.sound_preview_btn = QPushButton(tr("settings.sound_preview"))
+        self.sound_preview_btn.clicked.connect(self.preview_sound)
+        volume_row = QHBoxLayout()
+        volume_row.setSpacing(6)
+        volume_row.addWidget(self.sound_volume_slider, 1)
+        volume_row.addWidget(self.sound_volume_lbl)
+        volume_row.addWidget(self.sound_preview_btn)
+        self.sound_file_path = sound["sound_file"]
+        self.sound_file_label = QLabel()
+        self.sound_file_label.setMinimumWidth(120)
+        self.sound_pick_btn = QPushButton(tr("settings.sound_pick"))
+        self.sound_pick_btn.clicked.connect(self._pick_sound_file)
+        self.sound_reset_btn = QPushButton(tr("settings.sound_reset"))
+        self.sound_reset_btn.clicked.connect(self._reset_sound_file)
+        sound_file_row = QHBoxLayout()
+        sound_file_row.setSpacing(6)
+        sound_file_row.addWidget(self.sound_file_label, 1)
+        sound_file_row.addWidget(self.sound_pick_btn)
+        sound_file_row.addWidget(self.sound_reset_btn)
+        self.bg_buttons += [self.sound_preview_btn, self.sound_pick_btn, self.sound_reset_btn]
+        self._update_sound_label()
+        self._sound_preview = getattr(parent, "sound", None) or SoundNotifier()
+
         self.row_labels = {}
         for key, field in (("token", self.token_input), ("language", self.language_combo),
                            ("channels", self.channel_ids_input), ("filter", self.filter_input),
                            ("dock", self.dock_combo), ("schedule", self.active_hours_check),
                            ("hours", hours_row), ("quiet", self.quiet_hide_toast_check),
-                           ("toast", toast_row), ("theme", self.theme_check), ("accent", self.accent_combo),
+                           ("toast", toast_row), ("sound", self.sound_enable_check),
+                           ("sound_quiet", self.sound_quiet_check), ("sound_volume", volume_row),
+                           ("sound_file", sound_file_row),
+                           ("theme", self.theme_check), ("accent", self.accent_combo),
                            ("icon", self.icon_combo), ("bg", bg_row), ("overlay", overlay_row),
                            ("auto_hide", self.auto_hide_check), ("opacity", op_layout)):
             label = self.row_labels[key] = QLabel(tr(f"settings.row.{key}"))
@@ -887,6 +927,12 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         for i in range(self.icon_combo.count()):
             self.icon_combo.setItemText(i, tr(f"icon.{self.icon_combo.itemData(i)}"))
         self.bg_pick_btn.setText(tr("settings.bg_pick"))
+        self.sound_enable_check.setText(tr("settings.sound_enable"))
+        self.sound_quiet_check.setText(tr("settings.sound_quiet"))
+        self.sound_preview_btn.setText(tr("settings.sound_preview"))
+        self.sound_pick_btn.setText(tr("settings.sound_pick"))
+        self.sound_reset_btn.setText(tr("settings.sound_reset"))
+        self._update_sound_label()
         self.bg_reset_btn.setText(tr("settings.bg_reset"))
         self._update_bg_label()
         self.auto_hide_check.setText(tr("settings.auto_hide"))
@@ -932,6 +978,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.body_scroll.setStyleSheet(scrollbar_qss(theme))
         self.opacity_val_lbl.setStyleSheet(f"color: {accent_colors()[0]}; font-weight: 600;")
         self.bg_image_label.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
+        self.sound_file_label.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
         if win_glass.is_blurred(self):
             win_glass.apply(self, theme)
         self.update()
@@ -949,6 +996,32 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         path = self.bg_image_path
         self.bg_image_label.setText(os.path.basename(path) if path else tr("settings.bg_default"))
         self.bg_image_label.setToolTip(path)
+
+    def sound_config(self) -> dict:
+        return {"sound_enabled": self.sound_enable_check.isChecked(),
+                "sound_quiet_mute": self.sound_quiet_check.isChecked(),
+                "sound_volume": self.sound_volume_slider.value(),
+                "sound_file": self.sound_file_path}
+
+    def preview_sound(self):
+        """试听: plays once with the dialog's current volume / file."""
+        return self._sound_preview.preview(self.sound_config())
+
+    def _update_sound_label(self):
+        path = self.sound_file_path
+        self.sound_file_label.setText(os.path.basename(path) if path else tr("settings.sound_default"))
+        self.sound_file_label.setToolTip(path)
+
+    def _pick_sound_file(self):
+        start = os.path.dirname(self.sound_file_path) if self.sound_file_path else os.path.expanduser("~/Music")
+        path, _ = QFileDialog.getOpenFileName(self, tr("settings.sound_dialog"), start, tr("settings.sound_filter"))
+        if path and path.lower().endswith(".wav"):
+            self.sound_file_path = path
+            self._update_sound_label()
+
+    def _reset_sound_file(self):
+        self.sound_file_path = ""
+        self._update_sound_label()
 
     def _pick_bg_image(self):
         start = os.path.dirname(self.bg_image_path) if self.bg_image_path else os.path.expanduser("~/Pictures")
@@ -1040,6 +1113,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             "filter_keyword": self.filter_input.text().strip(),
             "dock_edge": self.dock_combo.currentData(),
             "language": self.language_combo.currentData(),
+            **self.sound_config(),
                 "active_hours_enabled": self.active_hours_check.isChecked(),
             "active_start": self.active_start_edit.time().toString("HH:mm"),
             "active_end": self.active_end_edit.time().toString("HH:mm"),
@@ -2420,6 +2494,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._active_toast = None
         self.history = HistoryStore(HISTORY_DB_PATH)
         self.names = NameCache(NAMES_PATH)
+        self.sound = SoundNotifier()       # new-message tone (live messages only)
         self._names_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="names")
         self._avatar_pixmaps = {}
         self._history_executor = ThreadPoolExecutor(max_workers=1)
@@ -3702,6 +3777,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 self._counted_ids = set(list(self._counted_ids)[-2000:])
         self.unread_count += 1
         self.update_edge_label()
+        # Live messages only (history never reaches here); cooldown + quiet-hours mute inside.
+        self.sound.notify(self.config)
 
     def mark_all_read(self):
         """一键已读: clear the unread badge only — no message is removed anywhere."""

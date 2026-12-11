@@ -39,7 +39,13 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 - **Quiet hours**: the connection stays up and new messages are recorded silently on the panel.
 - **Active hours**: new messages also appear in a separate pop-up. It stays for 1 / 3 / 5 / 15 minutes, a custom time, or until you close it with ×.
 
-### 5. Edge tab & read status
+### 5. Sound alerts
+- New live messages play a soft, short chat-style "double drop" tone (`assets/sounds/notify_wechat.wav`, synthesized locally by `tools/generate_notify_sound.py`).
+- History loaded at startup never rings, and a 1.5-second cooldown makes a burst of messages ring once.
+- Muted automatically during quiet hours (can be turned off).
+- In Settings: an on/off switch, the quiet-hours mute, a volume slider (70% by default) with a **Preview** button, and the tone file: the default, or any local `.wav` you choose (**Reset** returns to the default).
+
+### 6. Edge tab & read status
 - The top-left corner of the panel and the edge tab show **your Discord avatar and display name** while connected. When disconnected they show a red dot and `Discord Monitor`.
 - The edge tab has a **red unread badge** (`99+` above 99).
 - Header buttons:
@@ -48,7 +54,7 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
   - **Minimize**: minimizes to the taskbar.
   - **Quit**: disconnects and exits.
 
-### 6. Windows 11 liquid-glass UI & personalization
+### 7. Windows 11 liquid-glass UI & personalization
 - Native DWM acrylic blur.
 - One-click dark / light mode, applied everywhere.
 - 6 accent colors.
@@ -56,7 +62,7 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 - 8 app icons to choose from; the choice applies to the taskbar, the window and the desktop shortcut.
 - The panel and the Settings dialog can be resized from all 8 edges and corners; sizes are remembered.
 
-### 7. Chinese / English / French, switched live
+### 8. Chinese / English / French, switched live
 - The header has a language button (left of the dark/light button) showing `中` / `EN` / `FR`.
 - Click it for a small menu: `中文`, `English`, `Français`. The current language is ticked.
 - The panel, pop-up, Settings dialog, edge tab and image preview switch **immediately**, with no restart. The choice is saved in the config (`language`).
