@@ -182,6 +182,16 @@ class ImageCache:
                     p.unlink()
                 except OSError:
                     pass
+        # Thumbnails (thumbs/<source stem>_<w>x<h>.png) go with their source image.
+        thumbs = self.cache_dir / "thumbs"
+        if thumbs.is_dir():
+            alive = {p.stem for p in self.cache_dir.iterdir() if p.is_file()}
+            for t in thumbs.iterdir():
+                if t.name.rsplit("_", 1)[0] not in alive:
+                    try:
+                        t.unlink()
+                    except OSError:
+                        pass
 
     def shutdown(self):
         self._executor.shutdown(wait=False, cancel_futures=True)

@@ -537,5 +537,53 @@ class TestSettingsSound(WindowCase):
         self.assertEqual(dlg.watch_sound_combos[0].currentText(), "Chat - Mignon")
 
 
+class TestSoundResetAndPopups(WindowCase):
+    def test_reset_restores_every_sound_default(self):
+        w = self.make_window(sound_enabled=False, sound_quiet_mute=False, sound_volume=15,
+                             sound_choice="wechat_lively", **{k: v for k, v in WATCH_CFG.items() if k != "sound_choice"})
+        dlg = self.dialog(w)
+        dlg.watch_sound_combos[1].setCurrentIndex(dlg.watch_sound_combos[1].findData("wechat_blocks"))
+        self.assertEqual(dlg.sound_reset_btn.text(), "重置")
+        dlg.sound_reset_btn.click()
+        self.backend.play.assert_not_called()                       # reset is silent
+        settings = dlg.get_settings()
+        self.assertEqual({k: settings[k] for k in ui.SOUND_DEFAULTS},
+                         {"sound_enabled": True, "sound_quiet_mute": True, "sound_volume": 70,
+                          "sound_choice": "wechat_default"})
+        for combo in dlg.watch_sound_combos + dlg.fav_sound_combos:
+            self.assertEqual(combo.currentData(), "default")
+        self.assertTrue(all("sound" not in r for r in settings["member_watches"] + settings["favorite_channels"]))
+        # the watch / favourite rows themselves are untouched
+        self.assertEqual(settings["favorite_channels"][0]["channel_id"], FAV)
+        self.assertEqual(settings["member_watches"][0]["members"], "alice")
+
+    def test_reset_label_in_three_languages(self):
+        w = self.make_window()
+        dlg = self.dialog(w)
+        for code, text in (("en", "Reset"), ("fr", "Réinitialiser"), ("zh", "重置")):
+            w.set_ui_language(code)
+            self.assertEqual(dlg.sound_reset_btn.text(), text)
+
+    def test_tone_popups_use_the_glass_theme(self):
+        for theme in ("light", "dark"):
+            w = self.make_window(theme=theme, **WATCH_CFG)
+            dlg = self.dialog(w)
+            popup = ui.pal(theme)["popup"]
+            for combo in [dlg.sound_choice_combo] + dlg.watch_sound_combos[:2] + dlg.fav_sound_combos[:2]:
+                self.assertIn("QAbstractItemView::item:hover", combo.styleSheet())
+                self.assertIn(popup, combo.view().styleSheet())
+                self.assertIn(popup, combo.view().parentWidget().styleSheet())
+            # live theme switch re-styles the popups
+            other = "dark" if theme == "light" else "light"
+            dlg.restyle(other)
+            self.assertIn(ui.pal(other)["popup"], dlg.watch_sound_combos[0].view().styleSheet())
+
+    def test_row_containers_do_not_leak_transparent_background(self):
+        w = self.make_window()
+        dlg = self.dialog(w)
+        self.assertTrue(dlg.watch_rows_widget.styleSheet().startswith("QWidget#WatchRows"))
+        self.assertTrue(dlg.fav_rows_widget.styleSheet().startswith("QWidget#FavRows"))
+
+
 if __name__ == "__main__":
     unittest.main()

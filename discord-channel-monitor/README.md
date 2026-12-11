@@ -47,7 +47,7 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
   - Other formats or long audio are cut: enter a start time (e.g. `00:05`) and a length (default 2.5 s, 0.5–10 s). Long `.wav` files are cut without extra software; other formats need [ffmpeg](https://ffmpeg.org/) on your PATH. Without it you get a clear message, never a crash.
   - Imported sounds are stored in `~/.local/state/dennis-tape-monitor/custom_sounds/` and appear in every tone drop-down.
 - **One tone per row**: every ⭐ favourite channel row and every server + member row in Settings has a small tone drop-down. **Default (global)** uses the global tone; pick any built-in or imported sound to tell sources apart by ear. If a message hits both a favourite channel and a member watch, the favourite channel's tone wins.
-- **Global settings**: on/off switch, quiet-hours mute (on by default), volume (70% by default) with **Preview**, and the global default tone (picking one plays it once).
+- **Global settings**: on/off switch, quiet-hours mute (on by default), volume (70% by default) with **Preview**, and the global default tone (picking one plays it once). **Reset** puts all of it back to the defaults and sets every row to **Default (global)**.
 - History loaded at startup never rings, and a 1.5-second cooldown makes a burst of messages ring once.
 
 ### 6. Edge tab & read status
