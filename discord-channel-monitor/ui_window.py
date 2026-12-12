@@ -40,7 +40,9 @@ from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
 from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
                             SoundImportError, SoundLibrary, parse_start)
-from alert_parser import message_text
+from alert_parser import classify_message, message_text
+from bark_notifier import (DEFAULTS as BARK_DEFAULTS, DEFAULT_LEVEL as BARK_DEFAULT_LEVEL, LEVELS as BARK_LEVELS,
+                           BarkNotifier, compose as bark_compose)
 from signal_tools import (ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
                           extract_contract, is_close_signal, is_trade_signal, message_link,
                           resolve_mentions, rule_is_valid)
@@ -258,6 +260,7 @@ def load_config() -> dict:
         "bg_overlay": 55,
         "language": "zh",
         **SOUND_DEFAULTS,
+        **BARK_DEFAULTS,
         "favorite_channels": [],
         "favorite_slots": 5,
         "favorite_pins": {},
@@ -1111,6 +1114,24 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.bg_buttons += [self.sound_preview_btn, self.sound_manage_btn, self.sound_reset_btn]
         self.watch_sound_combos, self.fav_sound_combos = [], []   # parallel to watch_rows / fav_rows
 
+        # Bark push (Favorite alerts only). The key field is masked; it is saved only locally.
+        self.bark_enable_check = WrapCheckBox(tr("settings.bark_enable"))
+        self.bark_enable_check.setChecked(bool(self.config.get("bark_enabled", False)))
+        self.bark_level_combo = QComboBox()
+        for level in BARK_LEVELS:
+            self.bark_level_combo.addItem(tr(f"settings.bark_level.{level}"), level)
+        idx = self.bark_level_combo.findData(self.config.get("bark_level") or BARK_DEFAULT_LEVEL)
+        self.bark_level_combo.setCurrentIndex(max(0, idx))
+        bark_row = QHBoxLayout()
+        bark_row.setSpacing(6)
+        bark_row.addWidget(self.bark_enable_check, 1)
+        bark_row.addWidget(self.bark_level_combo)
+        self.bark_server_input = QLineEdit(str(self.config.get("bark_server") or ""))
+        self.bark_server_input.setPlaceholderText(tr("settings.bark_server_ph"))
+        self.bark_key_input = QLineEdit(str(self.config.get("bark_key") or ""))
+        self.bark_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.bark_key_input.setPlaceholderText(tr("settings.bark_key_ph"))
+
         self.row_labels = {}
         for key, field in (("token", self.token_input), ("language", self.language_combo),
                            ("channels", self.channel_ids_input), ("filter", self.filter_input),
@@ -1120,6 +1141,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                            ("toast", toast_box), ("sound", sound_enable_row),
                            ("sound_quiet", self.sound_quiet_check), ("sound_volume", volume_row),
                            ("sound_choice", sound_choice_row),
+                           ("bark", bark_row), ("bark_server", self.bark_server_input),
+                           ("bark_key", self.bark_key_input),
                            ("theme", self.theme_check), ("accent", self.accent_combo),
                            ("icon", self.icon_combo), ("bg", bg_row), ("overlay", overlay_row),
                            ("auto_hide", self.auto_hide_check),
@@ -1285,6 +1308,11 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.sound_preview_btn.setText(tr("settings.sound_preview"))
         self.sound_manage_btn.setText(tr("settings.sound_manage"))
         self.sound_reset_btn.setText(tr("settings.sound_reset"))
+        self.bark_enable_check.setText(tr("settings.bark_enable"))
+        for i in range(self.bark_level_combo.count()):
+            self.bark_level_combo.setItemText(i, tr(f"settings.bark_level.{self.bark_level_combo.itemData(i)}"))
+        self.bark_server_input.setPlaceholderText(tr("settings.bark_server_ph"))
+        self.bark_key_input.setPlaceholderText(tr("settings.bark_key_ph"))
         for mute_btn, reset_btn, tip in ((self.watch_mute_all_btn, self.watch_reset_btn, "settings.watch_reset_tip"),
                                          (self.fav_mute_all_btn, self.fav_reset_btn, "settings.fav_reset_tip")):
             mute_btn.setText(tr("settings.rows_mute_all"))
@@ -1572,6 +1600,10 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             "active_end": self.active_end_edit.time().toString("HH:mm"),
             "quiet_hide_toast": self.quiet_hide_toast_check.isChecked(),
             "toast_duration": self.toast_duration_minutes(),
+            "bark_enabled": self.bark_enable_check.isChecked(),
+            "bark_level": self.bark_level_combo.currentData(),
+            "bark_server": self.bark_server_input.text().strip(),
+            "bark_key": self.bark_key_input.text().strip(),
             "strong_keywords": self.strong_input.text().strip(),
             "noise_keywords": self.noise_input.text().strip(),
             "watch_slots": self.watch_count_spin.value(),
@@ -3259,6 +3291,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.history = HistoryStore(HISTORY_DB_PATH)
         self.names = NameCache(NAMES_PATH)
         self.sound = SoundNotifier()       # new-message tone (live messages only)
+        self.bark = BarkNotifier(lambda: self.config)   # Favorite alerts -> phone, background threads
         self._names_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="names")
         self._avatar_pixmaps = {}
         self._history_executor = ThreadPoolExecutor(max_workers=1)
@@ -4521,7 +4554,25 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         parsed = custom_message_toast(dict(message, _accent=""), self.names)   # "" -> theme accent
         parsed["closed"] = is_close_signal(message)
         self.show_toast_popup(parsed, self._et_time(message), persistent=True)
+        self.bark_push(message, parsed)
         return True
+
+    BARK_STATUS = {"entry": "OPEN", "trim": "TRIM", "stop_out": "STOP OUT"}
+
+    def bark_push(self, message: dict, parsed: dict):
+        """Hand a Favorite alert to Bark (returns at once; sending happens on a worker thread).
+        Follows the same quiet-hours rule as the pop-up."""
+        try:
+            if not self.config.get("bark_enabled") or not toasts_allowed(self.config):
+                return None
+            text = readable_text(message)
+            status = "CLOSED" if parsed.get("closed") else self.BARK_STATUS.get(classify_message(message), "")
+            title, body = bark_compose(parsed.get("channel_name", ""), parsed.get("author_name", ""), text,
+                                       extract_contract(text), status, self._et_time(message))
+            return self.bark.push(title, body)
+        except Exception as e:
+            print(f"[DiscordChannelMonitor] Bark push skipped: {e}", file=sys.stderr)
+            return None
 
     def show_toast_popup(self, parsed: dict, time_str: str, force: bool = False, persistent: bool = False,
                          strong: bool = False):
@@ -4999,6 +5050,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def _shutdown(self):
         """Disconnect Discord, cancel history work and stop timers (idempotent)."""
         self._closing = True
+        bark = getattr(self, "bark", None)
+        if bark is not None:
+            bark.shutdown()
         for name in ("_hover_timer", "_expand_timer", "_collapse_timer", "market_check_timer"):
             timer = getattr(self, name, None)
             if timer:
