@@ -1,7 +1,11 @@
 {
   "token": "你的 Discord User Token",
   "member_watches": [
-    {"guild_id": "服务器 ID", "members": "成员 User ID 或用户名, 逗号分隔", "channel_id": ""}
+    {
+      "guild_id": "服务器 ID",
+      "members": "成员 User ID 或用户名, 逗号分隔",
+      "channel_id": ""
+    }
   ],
   "watch_slots": 8,
   "channel_ids": "",
@@ -15,5 +19,9 @@
   "dock_edge": "left",
   "opacity": 0.92,
   "width": 380,
-  "height": 620
+  "height": 620,
+  "bark_enabled": false,
+  "bark_server": "",
+  "bark_key": "",
+  "bark_level": "timeSensitive"
 }

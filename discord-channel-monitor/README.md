@@ -90,6 +90,13 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - **One-click mute**: the speaker button in the top bar (next to the language button) mutes or unmutes all alert sounds at once; it stays in sync with the switch in Settings.
 - History loaded at startup never rings, and a 1.5-second cooldown makes a burst of messages ring once.
 
+#### 📱 Bark phone push (⭐ Favorite alerts only)
+- Settings → **Bark push**: turn it on, pick a level (**Time sensitive** by default, **Active**, **Critical** or **Passive**), and enter your **Bark key**. **Bark server** can stay empty (`https://api.day.app`) or point at your self-hosted server; the key field also accepts a full push URL.
+- Only a new message in a ⭐ Favorite channel is pushed, once per message, under the same quiet-hours rule as its pop-up. Noise-keyword messages and ordinary channels are never pushed.
+- The push is short. The title is server · channel · author. The body starts with a status line (**OPEN / TRIM / STOP OUT / CLOSED** · contract · ET time), followed by the message text, cut to about 240 characters.
+- Sending runs on background threads with a 3-second timeout, so the window and pop-ups never wait for it. A failed push is only written to the log (key masked); no error dialog interrupts you.
+- The key is stored only in your local config (the settings field is masked), or set it with the environment variables `BARK_DEVICE_KEY` / `BARK_SERVER`. `config.example.json` holds empty placeholders only.
+
 ### 6. Edge tab & read status
 - The top-left corner of the panel and the edge tab show **your Discord avatar and display name** while connected. When disconnected they show a red dot and `Discord Monitor`.
 - The edge tab has a **red unread badge** (`99+` above 99).
@@ -196,4 +203,5 @@ On first start, click ⚙ **Settings** (top right), enter your token and the ser
 - **Your data stays on your computer and is never uploaded**:
   - Config file: `~/.dennis_tape_monitor_config.json`
   - Message history, avatar and image caches, imported sounds: `~/.local/state/dennis-tape-monitor/`
+- **Bark push is the one exception and is off by default.** When you turn it on, the short summary of each Favorite alert goes to the Bark server you choose, and from there to Apple's push service.
 - The tool only reads messages; it never sends anything for you. Using a user token is automation; judge the risk under Discord's Terms of Service yourself.
