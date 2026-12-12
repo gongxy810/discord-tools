@@ -43,9 +43,9 @@ from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DUR
 from alert_parser import classify_message, message_text
 from bark_notifier import (DEFAULTS as BARK_DEFAULTS, DEFAULT_LEVEL as BARK_DEFAULT_LEVEL, LEVELS as BARK_LEVELS,
                            MAX_TTL as BARK_MAX_TTL, BarkNotifier, compose as bark_compose, migrate as migrate_bark,
-                           setup_file_log as setup_bark_log, ttl_of as bark_ttl_of)
+                           setup_file_log as setup_bark_log, sound_of as bark_sound_of, ttl_of as bark_ttl_of)
 from signal_tools import (ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
-                          extract_contract, is_close_signal, is_trade_signal, message_link, web_message_link,
+                          extract_contract, is_close_signal, is_trade_signal, message_link, web_message_link, close_label, strong_hits,
                           resolve_mentions, rule_is_valid)
 from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
                             FAVORITE_DEFAULT_SOUND, FOLLOW_GLOBAL as SOUND_FOLLOW_GLOBAL,
@@ -1136,13 +1136,13 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.bark_key_input.setPlaceholderText(tr("settings.bark_key_ph"))
         self.bark_group_input = QLineEdit(str(self.config.get("bark_group") or ""))
         self.bark_group_input.setPlaceholderText(BARK_DEFAULTS["bark_group"])
-        self.bark_sound_input = QLineEdit(str(self.config.get("bark_sound") or ""))
+        self.bark_sound_input = QLineEdit(bark_sound_of(self.config))
         self.bark_sound_input.setPlaceholderText(tr("settings.bark_sound_ph"))
         self.bark_icon_input = QLineEdit(str(self.config.get("bark_icon") or ""))
         self.bark_icon_input.setPlaceholderText(tr("settings.bark_icon_ph"))
         self.bark_title_input = QLineEdit(str(self.config.get("bark_title") or ""))
-        self.bark_title_input.setPlaceholderText("{server} · {channel} · {author}")
-        self.bark_title_input.setToolTip("{server} {channel} {author} {status} {contract} {time}")
+        self.bark_title_input.setPlaceholderText("{author} · {trigger} · {channel}")
+        self.bark_title_input.setToolTip("{server} {channel} {author} {trigger} {status} {contract} {time}")
         self.bark_ttl_spin = QSpinBox()
         self.bark_ttl_spin.setRange(0, BARK_MAX_TTL)
         self.bark_ttl_spin.setSingleStep(60)
@@ -1629,7 +1629,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             "bark_device_key": self.bark_key_input.text().strip(),
             "bark_group": self.bark_group_input.text().strip() or BARK_DEFAULTS["bark_group"],
             "bark_ttl": self.bark_ttl_spin.value(),
-            "bark_sound": self.bark_sound_input.text().strip(),
+            "bark_sound": self.bark_sound_input.text().strip() or BARK_DEFAULTS["bark_sound"],
             "bark_icon": self.bark_icon_input.text().strip(),
             "bark_title": self.bark_title_input.text().strip(),
             "strong_keywords": self.strong_input.text().strip(),
@@ -4584,11 +4584,11 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._toasted_ids.add(message_id)
         parsed = custom_message_toast(dict(message, _accent=""), self.names)   # "" -> theme accent
         parsed["closed"] = is_close_signal(message)
-        self.bark_push(message, parsed)          # first: only queues, so the phone is not behind the pop-up
+        self.bark_push(message, parsed, favorite=True)   # first: only queues, so the phone is not behind the pop-up
         self.show_toast_popup(parsed, self._et_time(message), persistent=True)
         return True
 
-    BARK_STATUS = {"entry": "OPEN", "trim": "TRIM", "stop_out": "STOP OUT"}
+    BARK_STATUS = {"entry": "ENTRY", "trim": "TRIM"}
 
     def bark_signal(self, message: dict, rule=None):
         """Bark for a monitored message outside Favorites: only a trade signal (entry / trim /
@@ -4597,7 +4597,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if rule != "noise" and (rule == "strong" or is_trade_signal(message)):
             self.bark_push(message)
 
-    def bark_push(self, message: dict, parsed: dict = None):
+    def bark_push(self, message: dict, parsed: dict = None, favorite: bool = False):
         """Hand an alert to Bark, once per message id (returns at once; a worker thread sends).
         Not muted by quiet hours: those only silence the desktop pop-ups and sounds."""
         try:
@@ -4605,13 +4605,19 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             if not self.config.get("bark_enabled") or (message_id and message_id in self._barked_ids):
                 return None
             self._barked_ids.add(message_id)
-            parsed = parsed or dict(custom_message_toast(message, self.names), closed=is_close_signal(message))
-            text = readable_text(message)
-            status = "CLOSED" if parsed.get("closed") else self.BARK_STATUS.get(classify_message(message), "")
+            parsed = parsed or custom_message_toast(message, self.names)
+            # Embed text included: bot alerts often have no plain content at all.
+            text = resolve_mentions(message_text(message), self.names, message) or parsed.get("content", "")
+            status = close_label(message) or self.BARK_STATUS.get(classify_message(message), "")
+            words = strong_hits(self.keyword_rules(), message)
+            # What set it off: the signal, else the keywords, else just a new Favorite message.
+            trigger = status or (tr("bark.keyword", words=", ".join(words)) if words else tr("bark.new_message"))
+            link = web_message_link(message)
             title, body = bark_compose(parsed.get("channel_name", ""), parsed.get("author_name", ""), text,
                                        extract_contract(text), status, self._et_time(message),
-                                       self.config.get("bark_title", ""))
-            return self.bark.push(title, body, web_message_link(message))
+                                       self.config.get("bark_title", ""), trigger=trigger, favorite=favorite,
+                                       link=link, focus=words[0] if words else "")
+            return self.bark.push(title, body, link)
         except Exception as e:
             print(f"[DiscordChannelMonitor] Bark push skipped: {e}", file=sys.stderr)
             return None
