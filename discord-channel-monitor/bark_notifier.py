@@ -1,4 +1,4 @@
-"""Bark (iOS) push for Favorite channel alerts.
+"""Bark (iOS) push for Favorite channels, trade signals and strong-keyword hits.
 
 Sent from a small background pool so the UI thread and pop-up rendering never wait on the
 network. Failures are logged (with the device key masked) and otherwise ignored.
@@ -7,10 +7,11 @@ The device key is private: it lives only in the local config file or in the envi
 variables BARK_DEVICE_KEY / BARK_SERVER, never in the repository.
 """
 import logging
+import logging.handlers
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 
@@ -19,18 +20,47 @@ LEVELS = ("timeSensitive", "active", "critical", "passive")
 DEFAULT_LEVEL = "timeSensitive"
 TIMEOUT = 3.0                      # seconds; a slow push must never pile up
 ENV_KEY, ENV_SERVER = "BARK_DEVICE_KEY", "BARK_SERVER"
-GROUP = "Discord Monitor"
+DEFAULT_GROUP = "discord"
+DEFAULT_TTL, MAX_TTL = 600, 7 * 24 * 3600     # seconds; 0 = never expire
 TITLE_MAX, BODY_MAX = 80, 240
 
 DEFAULTS = {
     "bark_enabled": False,
-    "bark_server": "",            # "" -> DEFAULT_SERVER
-    "bark_key": "",               # device key or full push URL; never committed
+    "bark_server_url": DEFAULT_SERVER,
+    "bark_device_key": "",        # device key or full push URL; never committed
+    "bark_group": DEFAULT_GROUP,
     "bark_level": DEFAULT_LEVEL,
+    "bark_ttl": DEFAULT_TTL,      # archived message lifetime in the Bark app
+    "bark_sound": "",             # "" -> the Bark app's default tone
 }
+RENAMED = {"bark_key": "bark_device_key", "bark_server": "bark_server_url"}
 
 log = logging.getLogger("discord_monitor.bark")
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+
+
+def migrate(cfg: dict) -> dict:
+    """Move the first release's key names to the current ones, in place."""
+    for old, new in RENAMED.items():
+        value = cfg.pop(old, "")
+        if value and cfg.get(new, "") in ("", DEFAULTS[new]):
+            cfg[new] = value
+    return cfg
+
+
+def setup_file_log(path):
+    """Write push failures to a small rotating file (the app runs without a console)."""
+    if log.handlers:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(path, maxBytes=200_000, backupCount=1,
+                                                       encoding="utf-8", delay=True)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        log.addHandler(handler)
+        log.propagate = False
+    except OSError:
+        pass
 
 
 def mask(key: str) -> str:
@@ -42,8 +72,10 @@ def mask(key: str) -> str:
 def resolve_target(cfg: dict) -> tuple:
     """(server, device_key) from the config, falling back to the environment. A full push URL
     such as `https://bark.example.com/KEY/...` in the key field also works. ("", "") if unusable."""
-    raw_key = str(cfg.get("bark_key") or os.environ.get(ENV_KEY) or "").strip()
-    server = str(cfg.get("bark_server") or os.environ.get(ENV_SERVER) or "").strip()
+    raw_key = str(cfg.get("bark_device_key") or os.environ.get(ENV_KEY) or "").strip()
+    server = str(cfg.get("bark_server_url") or "").strip().rstrip("/")
+    if server in ("", DEFAULT_SERVER):             # not customised: the environment may set it
+        server = str(os.environ.get(ENV_SERVER) or "").strip()
     if raw_key.lower().startswith(("http://", "https://")):
         parts = urlsplit(raw_key)
         segments = [s for s in parts.path.split("/") if s]
@@ -63,8 +95,11 @@ def level_of(cfg: dict) -> str:
     return level if level in LEVELS else DEFAULT_LEVEL
 
 
-def is_enabled(cfg: dict) -> bool:
-    return bool(cfg.get("bark_enabled")) and bool(resolve_target(cfg)[1])
+def ttl_of(cfg: dict) -> int:
+    try:
+        return max(0, min(MAX_TTL, int(cfg.get("bark_ttl", DEFAULT_TTL))))
+    except (TypeError, ValueError):
+        return DEFAULT_TTL
 
 
 def _clip(text: str, limit: int) -> str:
@@ -82,14 +117,22 @@ def compose(where: str, author: str, content: str, contract: str = "", status: s
     return title, body
 
 
-def build_request(cfg: dict, title: str, body: str) -> tuple:
-    """(url, json_payload) for Bark's POST /{key} endpoint, or (None, None) if not configured.
-    The key is percent-encoded in the path; title/body travel in the JSON body."""
+def build_request(cfg: dict, title: str, body: str, link: str = "") -> tuple:
+    """(url, json_payload) for Bark's POST /push, or (None, None) without a usable key.
+    The device key travels in the JSON body, so it never shows up in a URL."""
     server, key = resolve_target(cfg)
     if not key:
         return None, None
-    payload = {"title": title, "body": body, "level": level_of(cfg), "group": GROUP}
-    return f"{server}/{quote(key, safe='')}", payload
+    payload = {"device_key": key, "title": title, "body": body, "level": level_of(cfg),
+               "group": str(cfg.get("bark_group") or "").strip() or DEFAULT_GROUP}
+    ttl, sound = ttl_of(cfg), str(cfg.get("bark_sound") or "").strip()
+    if ttl:
+        payload["ttl"] = ttl
+    if sound:
+        payload["sound"] = sound
+    if link:
+        payload["url"] = link
+    return f"{server}/push", payload
 
 
 class BarkNotifier:
@@ -97,18 +140,18 @@ class BarkNotifier:
 
     def __init__(self, get_config, session=None, max_workers=2):
         self._get_config = get_config
-        self._session = session or requests
+        self._session = session or requests.Session()     # keep-alive: no new TLS handshake per push
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="bark")
 
-    def push(self, title: str, body: str):
+    def push(self, title: str, body: str, link: str = ""):
         cfg = self._get_config() or {}
         if not cfg.get("bark_enabled"):
             return None
-        url, payload = build_request(cfg, title, body)
+        url, payload = build_request(cfg, title, body, link)
         if url is None:
-            log.info("Bark enabled but no valid device key; push skipped")
+            log.warning("Bark enabled but no valid device key; push skipped")
             return None
-        return self._pool.submit(self._send, url, payload, mask(resolve_target(cfg)[1]))
+        return self._pool.submit(self._send, url, payload, mask(payload["device_key"]))
 
     def _send(self, url, payload, masked) -> bool:
         try:

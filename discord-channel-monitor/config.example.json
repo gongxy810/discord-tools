@@ -21,7 +21,10 @@
   "width": 380,
   "height": 620,
   "bark_enabled": false,
-  "bark_server": "",
-  "bark_key": "",
+  "bark_server_url": "https://api.day.app",
+  "bark_device_key": "",
+  "bark_group": "discord",
+  "bark_ttl": 600,
+  "bark_sound": "",
   "bark_level": "timeSensitive"
 }

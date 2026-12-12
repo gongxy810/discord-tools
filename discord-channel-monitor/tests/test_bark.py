@@ -1,6 +1,7 @@
 """Bark push: config/env resolution, request building, async (non-blocking) sending and the
-Favorite-only trigger. Offline: every HTTP call goes to a fake session; keys are fake."""
+alert triggers. Offline: every HTTP call goes to a fake session; keys are fake."""
 import json
+import tempfile
 import threading
 import time
 import unittest
@@ -61,14 +62,14 @@ class TestBarkConfig(unittest.TestCase):
             os.environ.pop(name, None)
 
     def test_default_server_and_key(self):
-        self.assertEqual(bark.resolve_target({"bark_key": FAKE_KEY}), (bark.DEFAULT_SERVER, FAKE_KEY))
+        self.assertEqual(bark.resolve_target({"bark_device_key": FAKE_KEY}), (bark.DEFAULT_SERVER, FAKE_KEY))
 
     def test_custom_server_without_scheme_and_trailing_slash(self):
-        self.assertEqual(bark.resolve_target({"bark_key": FAKE_KEY, "bark_server": "bark.example.com/"}),
+        self.assertEqual(bark.resolve_target({"bark_device_key": FAKE_KEY, "bark_server_url": "bark.example.com/"}),
                          ("https://bark.example.com", FAKE_KEY))
 
     def test_full_push_url_in_key_field(self):
-        cfg = {"bark_key": f"https://push.example.org:8080/{FAKE_KEY}/title/body"}
+        cfg = {"bark_device_key": f"https://push.example.org:8080/{FAKE_KEY}/title/body"}
         self.assertEqual(bark.resolve_target(cfg), ("https://push.example.org:8080", FAKE_KEY))
 
     def test_environment_fallback(self):
@@ -76,11 +77,11 @@ class TestBarkConfig(unittest.TestCase):
         os.environ[bark.ENV_KEY] = FAKE_KEY
         os.environ[bark.ENV_SERVER] = "https://self.example.net"
         self.assertEqual(bark.resolve_target({}), ("https://self.example.net", FAKE_KEY))
-        self.assertEqual(bark.resolve_target({"bark_key": "OtherKey9876"})[1], "OtherKey9876")   # config wins
+        self.assertEqual(bark.resolve_target({"bark_device_key": "OtherKey9876"})[1], "OtherKey9876")   # config wins
 
     def test_invalid_key_is_rejected(self):
         for key in ("", "a/b", "short", "has space key"):
-            self.assertEqual(bark.resolve_target({"bark_key": key}), ("", ""))
+            self.assertEqual(bark.resolve_target({"bark_device_key": key}), ("", ""))
 
     def test_level_falls_back(self):
         self.assertEqual(bark.level_of({"bark_level": "critical"}), "critical")
@@ -91,14 +92,56 @@ class TestBarkConfig(unittest.TestCase):
         self.assertEqual(bark.mask("abc"), "…")
 
     def test_build_request_encodes_and_keeps_text_out_of_url(self):
-        url, payload = bark.build_request({"bark_key": FAKE_KEY, "bark_level": "active"},
+        url, payload = bark.build_request({"bark_device_key": FAKE_KEY, "bark_level": "active"},
                                           "#alerts / a&b?", "SPX 7000c @ 2.10 #1 50%")
-        self.assertEqual(url, f"{bark.DEFAULT_SERVER}/{FAKE_KEY}")
+        self.assertEqual(url, f"{bark.DEFAULT_SERVER}/push")
         self.assertEqual(payload["title"], "#alerts / a&b?")
         self.assertEqual(payload["level"], "active")
-        self.assertEqual(payload["group"], bark.GROUP)
+        self.assertEqual(payload["device_key"], FAKE_KEY)
+        self.assertEqual((payload["group"], payload["ttl"]), ("discord", 600))
+        self.assertNotIn("sound", payload)
+        self.assertNotIn("url", payload)
         json.dumps(payload)                                    # serialisable as-is
         self.assertEqual(bark.build_request({}, "t", "b"), (None, None))
+
+    def test_build_request_optional_fields(self):
+        cfg = {"bark_device_key": FAKE_KEY, "bark_group": "spx", "bark_ttl": "0", "bark_sound": "minuet"}
+        _url, payload = bark.build_request(cfg, "t", "b", "https://discord.com/channels/1/2/3")
+        self.assertEqual((payload["group"], payload["sound"], payload["url"]),
+                         ("spx", "minuet", "https://discord.com/channels/1/2/3"))
+        self.assertNotIn("ttl", payload)                       # 0 = never expires
+        self.assertEqual(bark.ttl_of({"bark_ttl": "junk"}), 600)
+        self.assertEqual(bark.ttl_of({"bark_ttl": -5}), 0)
+
+    def test_old_key_names_are_migrated_by_load_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({"token": "offline-test", "bark_key": FAKE_KEY,
+                                        "bark_server": "https://bark.example.com"}), "utf-8")
+            with mock.patch.object(ui, "CONFIG_PATH", str(path)), \
+                    mock.patch.object(ui, "get_default_discord_token", return_value=""):
+                cfg = ui.load_config()
+        self.assertEqual((cfg["bark_device_key"], cfg["bark_server_url"]), (FAKE_KEY, "https://bark.example.com"))
+        self.assertNotIn("bark_key", cfg)
+        self.assertEqual((cfg["bark_group"], cfg["bark_ttl"], cfg["bark_level"], cfg["bark_enabled"]),
+                         ("discord", 600, "timeSensitive", False))
+
+    def test_file_log_records_failure_without_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state" / "bark.log"
+            bark.setup_file_log(str(path))
+            handler = bark.log.handlers[0]
+            try:
+                n = make({"bark_enabled": True, "bark_device_key": FAKE_KEY}, FakeSession(status=400))
+                self.assertFalse(n.push("t", "b").result(5))
+                n.shutdown()
+                text = path.read_text("utf-8")
+            finally:
+                handler.close()
+                bark.log.removeHandler(handler)
+                bark.log.propagate = True
+        self.assertIn("HTTP 400", text)
+        self.assertNotIn(FAKE_KEY, text)
 
     def test_compose_is_compact(self):
         title, body = bark.compose("Server · #alerts", "trader", "BTO SPX 7000c   @ 2.10\n\nsize small",
@@ -111,16 +154,16 @@ class TestBarkConfig(unittest.TestCase):
         self.assertLessEqual(len(long_body), bark.BODY_MAX)
 
     def test_defaults_hold_no_key(self):
-        self.assertEqual(bark.DEFAULTS["bark_key"], "")
+        self.assertEqual(bark.DEFAULTS["bark_device_key"], "")
         self.assertFalse(bark.DEFAULTS["bark_enabled"])
         example = json.loads((Path(__file__).resolve().parent.parent / "config.example.json").read_text("utf-8"))
-        self.assertEqual(example.get("bark_key", ""), "")
+        self.assertEqual(example.get("bark_device_key", ""), "")
 
 
 class TestBarkSending(unittest.TestCase):
     def test_disabled_sends_nothing(self):
         session = FakeSession()
-        n = make({"bark_enabled": False, "bark_key": FAKE_KEY}, session)
+        n = make({"bark_enabled": False, "bark_device_key": FAKE_KEY}, session)
         self.addCleanup(n.shutdown)
         self.assertIsNone(n.push("t", "b"))
         self.assertEqual(session.calls, [])
@@ -128,7 +171,7 @@ class TestBarkSending(unittest.TestCase):
     def test_enabled_without_key_sends_nothing(self):
         session = FakeSession()
         with mock.patch.dict("os.environ", {bark.ENV_KEY: ""}):
-            n = make({"bark_enabled": True, "bark_key": ""}, session)
+            n = make({"bark_enabled": True, "bark_device_key": ""}, session)
             self.addCleanup(n.shutdown)
             self.assertIsNone(n.push("t", "b"))
         self.assertEqual(session.calls, [])
@@ -136,7 +179,7 @@ class TestBarkSending(unittest.TestCase):
     def test_push_returns_immediately_and_sends_on_worker_thread(self):
         release = threading.Event()
         session = FakeSession(block=release)
-        n = make({"bark_enabled": True, "bark_key": FAKE_KEY, "bark_level": "critical"}, session)
+        n = make({"bark_enabled": True, "bark_device_key": FAKE_KEY, "bark_level": "critical"}, session)
         self.addCleanup(n.shutdown)
         start = time.perf_counter()
         future = n.push("title", "body")
@@ -145,7 +188,7 @@ class TestBarkSending(unittest.TestCase):
         release.set()
         self.assertTrue(future.result(5))
         url, payload, timeout = session.calls[0]
-        self.assertEqual(url, f"{bark.DEFAULT_SERVER}/{FAKE_KEY}")
+        self.assertEqual(url, f"{bark.DEFAULT_SERVER}/push")
         self.assertEqual(payload["level"], "critical")
         self.assertEqual(timeout, bark.TIMEOUT)
         self.assertLessEqual(timeout, 3)
@@ -154,7 +197,7 @@ class TestBarkSending(unittest.TestCase):
 
     def test_failures_are_logged_quietly_with_masked_key(self):
         for session in (FakeSession(status=500), FakeSession(error=TimeoutError("slow"))):
-            n = make({"bark_enabled": True, "bark_key": FAKE_KEY}, session)
+            n = make({"bark_enabled": True, "bark_device_key": FAKE_KEY}, session)
             self.addCleanup(n.shutdown)
             with self.assertLogs("discord_monitor.bark", "WARNING") as logs:
                 self.assertFalse(n.push("t", "b").result(5))
@@ -177,43 +220,67 @@ class TestBarkTrigger(WindowCase):
         return w
 
     def test_favorite_alert_pushes_once(self):
-        w = self.window(bark_enabled=True, bark_key=FAKE_KEY)
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
         w.handle_incoming_signal(fav_msg(1))
         w.handle_incoming_signal(fav_msg(1))                   # same id: no second push
         w.bark.push.assert_called_once()
-        title, body = w.bark.push.call_args[0]
+        title, body, _link = w.bark.push.call_args[0]
         self.assertIn("someone", title)
         self.assertIn("SPX 7000c", body)
         self.assertIn("ET", body)
+        self.assertEqual(w.bark.push.call_args[0][2], f"https://discord.com/channels/777/{FAV}/20001")
+
+    def test_signals_and_strong_rules_push_outside_favorites(self):
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY, strong_keywords="urgent", noise_keywords="recap")
+        for i, text in ((10, "BTO SPX 7000c @ 2.10"), (11, "urgent: read this"), (12, "nice weather"),
+                        (13, "recap: BTO SPX 7000c @ 2.10")):
+            w.handle_incoming_signal(fav_msg(i, channel="123", content=text))
+        self.assertEqual([c[0][2].rsplit("/", 1)[1] for c in w.bark.push.call_args_list], ["20010", "20011"])
+
+    def test_history_is_never_pushed(self):
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
+        for channel in (FAV, "123"):
+            w.handle_incoming_signal(dict(fav_msg(20, channel=channel), _history_load=True))
+        w.bark.push.assert_not_called()
+
+    def test_quiet_hours_suppress_push(self):
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
+        with mock.patch.object(ui, "toasts_allowed", return_value=False):
+            w.handle_incoming_signal(fav_msg(21))
+        w.bark.push.assert_not_called()
 
     def test_close_signal_is_labelled(self):
-        w = self.window(bark_enabled=True, bark_key=FAKE_KEY)
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
         w.handle_incoming_signal(fav_msg(2, content="STOP OUT SPX 7000c"))
         self.assertTrue(w.bark.push.call_args[0][1].startswith("CLOSED"))
 
     def test_disabled_or_non_favorite_or_noise_does_not_push(self):
-        w = self.window(bark_enabled=False, bark_key=FAKE_KEY)
+        w = self.window(bark_enabled=False, bark_device_key=FAKE_KEY)
         w.handle_incoming_signal(fav_msg(3))
         w.bark.push.assert_not_called()
-        w = self.window(bark_enabled=True, bark_key=FAKE_KEY)
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
         w.handle_incoming_signal(fav_msg(4, channel=OTHER))
         w.favorite_popup(fav_msg(5), rule="noise")
         w.bark.push.assert_not_called()
 
     def test_push_errors_never_break_the_popup(self):
-        w = self.window(bark_enabled=True, bark_key=FAKE_KEY)
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
         w.bark.push.side_effect = RuntimeError("boom")
         self.assertTrue(w.favorite_popup(fav_msg(6)))
         self.assertIn(FAV, w._favorite_toasts)
 
     def test_settings_round_trip_masks_key(self):
-        w = self.window(bark_enabled=True, bark_key=FAKE_KEY, bark_level="active")
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY, bark_level="active")
         dialog = ui.SettingsDialog(w, w.config)
         self.addCleanup(dialog.close)
         self.assertEqual(dialog.bark_key_input.echoMode(), ui.QLineEdit.EchoMode.Password)
         dialog.bark_server_input.setText(" https://bark.example.com ")
+        dialog.bark_group_input.setText("")
+        dialog.bark_ttl_spin.setValue(120)
+        dialog.bark_sound_input.setText("minuet")
         out = dialog.get_settings()
-        self.assertEqual((out["bark_enabled"], out["bark_level"], out["bark_key"], out["bark_server"]),
+        self.assertEqual((out["bark_group"], out["bark_ttl"], out["bark_sound"]), ("discord", 120, "minuet"))
+        self.assertEqual((out["bark_enabled"], out["bark_level"], out["bark_device_key"], out["bark_server_url"]),
                          (True, "active", FAKE_KEY, "https://bark.example.com"))
 
 
