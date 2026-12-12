@@ -21,6 +21,13 @@ DEFAULT_LEVEL = "timeSensitive"
 TIMEOUT = 3.0                      # seconds; a slow push must never pile up
 ENV_KEY, ENV_SERVER = "BARK_DEVICE_KEY", "BARK_SERVER"
 DEFAULT_GROUP = "discord"
+DEFAULT_SOUND = "glass"
+# Selectable app icons (glass.ICON_CHOICES) that are published in the public repository, so
+# Bark can download them. Icons not listed here only exist on this PC.
+ICON_LINK = "https://raw.githubusercontent.com/gongxy810/discord-tools/main/discord-channel-monitor/assets/icons/{}.png"
+PUBLIC_ICONS = {key: ICON_LINK.format(key) for key in (
+    "01_pulse", "02_radar", "03_hud", "04_telemetry",
+    "a_liquid_glass", "b_dark_titanium", "c_sapphire_lens", "d_frosted_ceramic")}
 DEFAULT_TTL, MAX_TTL = 600, 7 * 24 * 3600     # seconds; 0 = never expire
 TITLE_MAX, BODY_MAX = 80, 240
 
@@ -31,8 +38,8 @@ DEFAULTS = {
     "bark_group": DEFAULT_GROUP,
     "bark_level": DEFAULT_LEVEL,
     "bark_ttl": DEFAULT_TTL,      # archived message lifetime in the Bark app
-    "bark_sound": "",             # "" -> the Bark app's default tone
-    "bark_icon": "",              # https:// image link; "" -> Bark's own icon
+    "bark_sound": DEFAULT_SOUND,  # a Bark ringtone name; "" means the default too
+    "bark_icon": "",              # https:// image link, used when the app icon has no public link
     "bark_title": "",             # title template, see format_title(); "" -> server · channel · author
 }
 RENAMED = {"bark_key": "bark_device_key", "bark_server": "bark_server_url"}
@@ -110,36 +117,61 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def sound_of(cfg: dict) -> str:
+    return str(cfg.get("bark_sound") or "").strip() or DEFAULT_SOUND
+
+
 def icon_of(cfg: dict) -> str:
-    """The custom icon link, or "" unless it is an https:// URL with a host."""
-    icon = str(cfg.get("bark_icon") or "").strip()
-    try:
-        parts = urlsplit(icon)
-    except ValueError:
-        return ""
-    return icon if parts.scheme == "https" and parts.netloc else ""
+    """Public link of the app / shortcut icon chosen in Settings, else the custom `bark_icon`.
+    "" unless it is an https:// URL with a host (local paths are never sent)."""
+    for icon in (PUBLIC_ICONS.get(str(cfg.get("app_icon") or "")), cfg.get("bark_icon")):
+        icon = str(icon or "").strip()
+        try:
+            parts = urlsplit(icon)
+        except ValueError:
+            continue
+        if parts.scheme == "https" and parts.netloc:
+            return icon
+    return ""
 
 
 def format_title(template: str, values: dict) -> str:
-    """Fill {server} {channel} {author} {status} {contract} {time}; unknown names stay as typed.
+    """Fill {server} {channel} {author} {trigger} {status} {contract} {time}; unknown names stay as typed.
     A " · " part left empty (e.g. no contract in the message) is dropped."""
     parts = [_FIELD_RE.sub(lambda m: str(values.get(m.group(1), m.group(0)) or ""), part).strip()
              for part in str(template or "").split("·")]
     return " · ".join(p for p in parts if p)
 
 
+def _excerpt(text: str, limit: int, focus: str = "") -> str:
+    """`text` cut to `limit`; starts near `focus` when that word would otherwise be cut off."""
+    text = " ".join(str(text or "").split())
+    at = text.lower().find(focus.lower()) if focus else -1
+    if at + len(focus) >= limit:
+        text = "…" + text[max(0, at - 40):]
+    return _clip(text, limit)
+
+
 def compose(where: str, author: str, content: str, contract: str = "", status: str = "",
-            time_str: str = "", template: str = "") -> tuple:
-    """(title, body): channel/member up top; status · contract · ET time, then the text.
-    `where` is "server · #channel" (or just the channel); `template` customises the title."""
-    server, _sep, channel = str(where or "").rpartition(" · ")
+            time_str: str = "", template: str = "", *, trigger: str = "", favorite: bool = True,
+            link: str = "", focus: str = "") -> tuple:
+    """(title, body) of a push. `where` is "server · #channel" (or just the channel).
+
+    Favorite channel:   ⭐ #channel · trigger            body: author · contract · ET time
+    Member / keyword:   👤 author · trigger · #channel   body: server · contract · ET time
+    followed by the message text and the link. `template` replaces the title."""
+    server, sep, channel = str(where or "").partition(" · #")
+    server, channel = (server, f"#{channel}") if sep else ("", server)
+    author = " ".join(str(author or "").split())
     title = format_title(template, {"server": server, "channel": channel, "author": author, "status": status,
-                                    "contract": contract, "time": time_str})
-    title = _clip(title or " · ".join(p for p in (where, author) if p) or "Favorite", TITLE_MAX)
-    head = " · ".join(p for p in (status, contract, f"{time_str} ET" if time_str else "") if p)
-    room = max(1, BODY_MAX - len(head) - 1) if head else BODY_MAX
-    body = "\n".join(p for p in (head[:BODY_MAX], _clip(content, room)) if p)[:BODY_MAX] or "-"
-    return title, body
+                                    "trigger": trigger, "contract": contract, "time": time_str})
+    if not title:
+        parts = (_clip(channel, 40), trigger) if favorite else (_clip(author, 30), trigger, _clip(channel, 30))
+        title = ("⭐ " if favorite else "👤 ") + " · ".join(p for p in parts if p)
+    first = author if favorite else server
+    head = " · ".join(p for p in (_clip(first, 40), contract, f"{time_str} ET" if time_str else "") if p)
+    text = _excerpt(content, max(1, BODY_MAX - len(head) - 1), focus)
+    return _clip(title, TITLE_MAX), "\n".join(p for p in (head, text, link) if p) or "-"
 
 
 def build_request(cfg: dict, title: str, body: str, link: str = "") -> tuple:
@@ -150,11 +182,10 @@ def build_request(cfg: dict, title: str, body: str, link: str = "") -> tuple:
         return None, None
     payload = {"device_key": key, "title": title, "body": body, "level": level_of(cfg),
                "group": str(cfg.get("bark_group") or "").strip() or DEFAULT_GROUP}
-    ttl, sound = ttl_of(cfg), str(cfg.get("bark_sound") or "").strip()
+    payload["sound"] = sound_of(cfg)
+    ttl = ttl_of(cfg)
     if ttl:
         payload["ttl"] = ttl
-    if sound:
-        payload["sound"] = sound
     icon = icon_of(cfg)
     if icon:
         payload["icon"] = icon

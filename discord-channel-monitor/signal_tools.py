@@ -133,6 +133,24 @@ class KeywordRules:
         return ""
 
 
+def strong_hits(rules: KeywordRules, message, limit=3) -> list:
+    """The distinct strong keywords found in a message, upper-cased, in order."""
+    hits = []
+    for m in (rules.strong.finditer(message_text(message)) if rules.strong is not None else ()):
+        word = " ".join(m.group(0).split()).upper()[:24]
+        if word and word not in hits:
+            hits.append(word)
+            if len(hits) >= limit:
+                break
+    return hits
+
+
+def close_label(message) -> str:
+    """"STOP OUT" for a stop-out, "CLOSED" for ALL OUT / STC, "" if the position is not over."""
+    m = STOP_OUT_RE.search(message_text(message))
+    return "" if not m else "STOP OUT" if "stop" in m.group(0).lower() else "CLOSED"
+
+
 def is_trade_signal(message) -> bool:
     """Entry / trim / stop-out by the alert parser (used by the "signals only" filter)."""
     return classify_message(message) in ("entry", "trim", "stop_out")

@@ -92,12 +92,12 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 
 #### 📱 Bark phone push
 - Settings → **Bark push**: turn it on, pick a level (**Time sensitive** by default, **Active**, **Critical** or **Passive**), and enter your **Bark key**. **Bark server** defaults to `https://api.day.app` or can point at your self-hosted server; the key field also accepts a full push URL.
-- Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires) **Bark sound** (a Bark ringtone name such as `minuet`), **Bark icon** and **Bark title**.
+- Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires), **Bark sound** (default `glass`), **Bark icon** (follows your app icon) and **Bark title**.
 - Step-by-step guide: [Bark phone push setup](#bark-phone-push-setup).
 - Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. Ordinary chat, noise-keyword messages and loaded history are never pushed.
 - **Quiet hours do not mute Bark**: desktop pop-ups stay hidden, but alerts still reach your phone. Use iOS Focus / Do Not Disturb or the Bark switch to silence them.
 - Tapping the notification opens the message in Discord.
-- The push is short. The title is server · channel · author. The body starts with a status line (**OPEN / TRIM / STOP OUT / CLOSED** · contract · ET time), followed by the message text, cut to about 240 characters.
+- The title tells you what set it off: `⭐ #channel · trigger` for a Favorite channel, `👤 author · trigger · #channel` for a signal or keyword elsewhere. The body has the key details, the message text (about 240 characters) and the message link.
 - Sending runs on background threads with a 3-second timeout, so the window and pop-ups never wait for it. A failed push is only written to `~/.local/state/dennis-tape-monitor/bark.log` (key masked); no error dialog interrupts you.
 - The key is stored only in your local config (the settings field is masked), or set it with the environment variables `BARK_DEVICE_KEY` / `BARK_SERVER`. `config.example.json` holds empty placeholders only.
 
@@ -224,7 +224,7 @@ Settings are stored only in `~/.dennis_tape_monitor_config.json` on your PC:
   "bark_group": "discord",
   "bark_level": "timeSensitive",
   "bark_ttl": 600,
-  "bark_sound": "",
+  "bark_sound": "glass",
   "bark_icon": "",
   "bark_title": ""
 }
@@ -249,19 +249,49 @@ After a reconnect, the newest missed message of each Favorite channel may still 
 
 **Too many pushes?** In Settings, edit **Strong keywords** (default `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC`). Remove short or common words such as `SL`, `TP` and `STOP`, or add words you don't care about to **Noise keywords**. Both lists also control the highlighted desktop pop-ups. Entry / trim / stop-out signals are detected separately, so they are pushed even without a strong keyword.
 
-### 4. Icon, name and sound
+### 4. What a push looks like
 
-**Icon (`bark_icon`)**: paste a public `https://` link to a square PNG or JPG into **Bark icon**, for example `https://example.com/icon.png`. It needs iOS 15 or later, and the link must open the image itself, not a web page. Empty, or anything that isn't `https://`, uses Bark's own icon.
+**⭐ Favorite channel**: the channel comes first, then what triggered it.
+
+```text
+⭐ #spx-alerts · ENTRY
+Sam · SPX 7000c · 01-02 10:04:05 ET
+BTO SPX 7000c @ 2.10, small size
+https://discord.com/channels/...
+```
+
+**👤 Signal or keyword from another monitored channel or member**: the author comes first, then the signal or keyword, then the channel.
+
+```text
+👤 Sam · Keyword TP · #trading-floor
+Example Server · 01-02 10:04:05 ET
+TP 1 is close, watch the level
+https://discord.com/channels/...
+```
+
+The trigger is one of:
+- `ENTRY`, `TRIM`, `STOP OUT`, or `CLOSED` (ALL OUT / STC)
+- `Keyword …`: the strong keywords found, when there is no signal
+- `New message`: any other message in a Favorite channel
+
+`Keyword` and `New message` follow the app language. A monitored member posting in a Favorite channel is pushed once, in the ⭐ format. Tap the notification to open the message in Discord.
+
+### 5. Icon, name and sound
+
+**Icon**: pushes automatically use the app / shortcut icon you picked in Settings → **App icon**. It needs iOS 15 or later. The order is:
+1. The chosen app icon. All 8 built-in icons have a public `https://` link in this repository, which your phone downloads from `raw.githubusercontent.com`.
+2. **Bark icon** (`bark_icon`), used only when the chosen app icon has no public link. Paste a public `https://` link to a square PNG or JPG, for example `https://example.com/icon.png`.
+3. Otherwise no icon is sent and Bark shows its own. Local file paths are never sent.
 
 **Name (`bark_title` and `bark_group`)**
-- **Title** is the bold first line of the notification. By default it is `server · #channel · author`. To change it, fill in **Bark title** with your own text and any of these fields: `{server}`, `{channel}`, `{author}`, `{status}`, `{contract}`, `{time}`. Separate parts with ` · `; a part that ends up empty is dropped.
-  - Example: `{status} · {contract} · {author}` shows `OPEN · SPX 7000c · Sam`.
+- **Title** is the bold first line of the notification. The default formats are shown in section 4. To change it, fill in **Bark title** with your own text and any of these fields: `{server}`, `{channel}`, `{author}`, `{trigger}`, `{status}` (signals only), `{contract}`, `{time}`. Your title then replaces both default formats. Separate parts with ` · `; a part that ends up empty is dropped.
+  - Example: `{status} · {contract} · {author}` shows `ENTRY · SPX 7000c · Sam`.
 - **Group** (default `discord`) is not shown in the title. It stacks notifications together in Notification Center and sorts the message history in the Bark app. Change it in **Bark group**.
 - The app name "Bark" itself can't be changed.
 
-**Sound (`bark_sound`)**: open the sound list in the Bark app to hear the built-in tones, then type the exact name into **Bark sound**, without `.caf`. Examples: `alarm`, `bell`, `chime`, `minuet`, `glass`, `horn`, `silence`. Empty uses Bark's default tone.
+**Sound (`bark_sound`)**: the default is `glass`. To change it, open the sound list in the Bark app to hear the built-in tones, then type the exact name into **Bark sound**, without `.caf`. Examples: `alarm`, `bell`, `chime`, `minuet`, `horn`, `silence`. An empty field goes back to `glass`.
 
-### 5. Troubleshooting
+### 6. Troubleshooting
 - Failed pushes are written to `~/.local/state/dennis-tape-monitor/bark.log` (on Windows, `~` is `%USERPROFILE%`). The key is masked automatically. The file only appears after the first failure.
 - `no valid device key`: the key is empty or contains invalid characters. Copy it again.
 - `HTTP 400`: usually a wrong or expired key. Compare it with the one in the Bark app.

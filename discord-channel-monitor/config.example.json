@@ -25,7 +25,7 @@
   "bark_device_key": "",
   "bark_group": "discord",
   "bark_ttl": 600,
-  "bark_sound": "",
+  "bark_sound": "glass",
   "bark_icon": "",
   "bark_title": "",
   "bark_level": "timeSensitive"

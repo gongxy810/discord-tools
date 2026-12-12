@@ -99,7 +99,7 @@ class TestBarkConfig(unittest.TestCase):
         self.assertEqual(payload["level"], "active")
         self.assertEqual(payload["device_key"], FAKE_KEY)
         self.assertEqual((payload["group"], payload["ttl"]), ("discord", 600))
-        self.assertNotIn("sound", payload)
+        self.assertEqual(payload["sound"], "glass")
         self.assertNotIn("url", payload)
         json.dumps(payload)                                    # serialisable as-is
         self.assertEqual(bark.build_request({}, "t", "b"), (None, None))
@@ -122,14 +122,39 @@ class TestBarkConfig(unittest.TestCase):
             self.assertNotIn("icon", payload(bad))
         self.assertNotIn("icon", bark.build_request({"bark_device_key": FAKE_KEY}, "t", "b")[1])   # older config
 
+    def test_sound_defaults_to_glass(self):
+        self.assertEqual(bark.DEFAULTS["bark_sound"], "glass")
+        for saved in ({}, {"bark_sound": ""}, {"bark_sound": None}, {"bark_sound": "  "}):
+            payload = bark.build_request(dict(saved, bark_device_key=FAKE_KEY), "t", "b")[1]
+            self.assertEqual(payload["sound"], "glass")
+
+    def test_icon_follows_the_chosen_app_icon(self):
+        from glass import ICON_CHOICES, icon_files
+        custom = "https://example.com/icon.png"
+        self.assertEqual(set(bark.PUBLIC_ICONS), set(ICON_CHOICES))      # a new icon must be mapped too
+        for key, link in bark.PUBLIC_ICONS.items():
+            self.assertTrue(link.startswith("https://") and link.endswith(f"/assets/icons/{key}.png"))
+            self.assertTrue(Path(icon_files(key)[0]).exists())
+            self.assertEqual(bark.icon_of({"app_icon": key, "bark_icon": custom}), link)
+
+    def test_icon_fallback_when_app_icon_has_no_link(self):
+        custom = "https://example.com/icon.png"
+        self.assertEqual(bark.icon_of({"app_icon": "local_only", "bark_icon": custom}), custom)
+        self.assertEqual(bark.icon_of({"app_icon": "local_only"}), "")
+        with mock.patch.dict(bark.PUBLIC_ICONS, {"01_pulse": "assets/icons/01_pulse.png"}):     # local path
+            self.assertEqual(bark.icon_of({"app_icon": "01_pulse", "bark_icon": custom}), custom)
+            _url, payload = bark.build_request({"bark_device_key": FAKE_KEY, "app_icon": "01_pulse"}, "t", "b")
+            self.assertNotIn("icon", payload)
+
     def test_title_template(self):
         def title(template, **kw):
             args = dict(contract="SPX 7000c", status="OPEN", time_str="01-02 10:04:05", template=template)
             return bark.compose("Server · #alerts", "Sam", "text", **dict(args, **kw))[0]
-        self.assertEqual(title(""), "Server · #alerts · Sam")
+        self.assertEqual(title(""), "⭐ #alerts")
+        self.assertEqual(title("{trigger} · {author}", trigger="Keyword TP"), "Keyword TP · Sam")
         self.assertEqual(title("🔔 {status} · {contract} · {author}"), "🔔 OPEN · SPX 7000c · Sam")
         self.assertEqual(title("{status} · {contract} · {author}", contract="", status=""), "Sam")
-        self.assertEqual(title("{contract}", contract=""), "Server · #alerts · Sam")       # nothing left: default
+        self.assertEqual(title("{contract}", contract=""), "⭐ #alerts")       # nothing left: default
         self.assertEqual(title("{server} {channel} {nope} {"), "Server #alerts {nope} {")  # typos never raise
         self.assertEqual(bark.compose("#dm", "Sam", "x", template="{server} · {channel}")[0], "#dm")
 
@@ -163,15 +188,29 @@ class TestBarkConfig(unittest.TestCase):
         self.assertIn("HTTP 400", text)
         self.assertNotIn(FAKE_KEY, text)
 
-    def test_compose_is_compact(self):
-        title, body = bark.compose("Server · #alerts", "trader", "BTO SPX 7000c   @ 2.10\n\nsize small",
-                                   "SPX 7000c", "OPEN", "01-02 10:04:05")
-        self.assertEqual(title, "Server · #alerts · trader")
-        self.assertEqual(body.splitlines()[0], "OPEN · SPX 7000c · 01-02 10:04:05 ET")
-        self.assertIn("BTO SPX 7000c @ 2.10 size small", body)
-        long_title, long_body = bark.compose("x" * 500, "", "y" * 5000)
-        self.assertLessEqual(len(long_title), bark.TITLE_MAX)
-        self.assertLessEqual(len(long_body), bark.BODY_MAX)
+    def test_compose_favorite_and_member_formats(self):
+        args = ("Server · #alerts", "Sam", "BTO SPX 7000c   @ 2.10\n\nsize small", "SPX 7000c", "ENTRY", "01-02 10:04:05")
+        link = "https://discord.com/channels/1/2/3"
+        title, body = bark.compose(*args, trigger="ENTRY", favorite=True, link=link)
+        self.assertEqual(title, "⭐ #alerts · ENTRY")
+        self.assertEqual(body.splitlines(), ["Sam · SPX 7000c · 01-02 10:04:05 ET",
+                                             "BTO SPX 7000c @ 2.10 size small", link])
+        title, body = bark.compose(*args, trigger="ENTRY", favorite=False, link=link)
+        self.assertEqual(title, "👤 Sam · ENTRY · #alerts")
+        self.assertEqual(body.splitlines()[0], "Server · SPX 7000c · 01-02 10:04:05 ET")
+        self.assertEqual(body.splitlines()[-1], link)
+
+    def test_compose_limits(self):
+        link = "https://discord.com/channels/1/2/3"
+        for favorite in (True, False):
+            title, body = bark.compose("s" * 300 + " · #" + "c" * 300, "a" * 300, "y" * 5000,
+                                       trigger="ENTRY", favorite=favorite, link=link)
+            self.assertLessEqual(len(title), bark.TITLE_MAX)
+            self.assertIn("ENTRY", title)                                  # long names never push it out
+            self.assertTrue(body.endswith("\n" + link))
+            self.assertLessEqual(len(body), bark.BODY_MAX + 1 + len(link))
+        body = bark.compose("#a", "Sam", "x " * 400 + "URGENT now", focus="URGENT")[1]
+        self.assertIn("URGENT now", body)                                  # excerpt moves to the hit
 
     def test_defaults_hold_no_key(self):
         self.assertEqual(bark.DEFAULTS["bark_device_key"], "")
@@ -237,6 +276,8 @@ class TestBarkTrigger(WindowCase):
         w = self.make_window(**cfg)
         self.addCleanup(lambda: [t.close() for t in w.toast_stack()])
         w.bark.push = mock.Mock(return_value=None)
+        w.names._set("channels", FAV, "alerts")
+        w.names._set("channels", "123", "desk")
         return w
 
     def test_favorite_alert_pushes_once(self):
@@ -245,7 +286,9 @@ class TestBarkTrigger(WindowCase):
         w.handle_incoming_signal(fav_msg(1))                   # same id: no second push
         w.bark.push.assert_called_once()
         title, body, _link = w.bark.push.call_args[0]
-        self.assertIn("someone", title)
+        self.assertEqual(title, "⭐ #alerts · ENTRY")
+        self.assertIn("someone", body.splitlines()[0])
+        self.assertIn("/channels/777/", body.splitlines()[-1])
         self.assertIn("SPX 7000c", body)
         self.assertIn("ET", body)
         self.assertEqual(w.bark.push.call_args[0][2], f"https://discord.com/channels/777/{FAV}/20001")
@@ -261,6 +304,29 @@ class TestBarkTrigger(WindowCase):
                         (13, "recap: BTO SPX 7000c @ 2.10")):
             w.handle_incoming_signal(fav_msg(i, channel="123", content=text))
         self.assertEqual([c[0][2].rsplit("/", 1)[1] for c in w.bark.push.call_args_list], ["20010", "20011"])
+        self.assertEqual([c[0][0] for c in w.bark.push.call_args_list],
+                         ["👤 someone · ENTRY · #desk", f"👤 someone · {ui.tr('bark.keyword', words='URGENT')} · #desk"])
+
+    def test_favorite_trigger_labels(self):
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY, strong_keywords="urgent")
+        for i, text in ((40, "nice weather"), (41, "urgent: read"), (42, "trimmed half"), (43, "ALL OUT"), (44, "stopped out")):
+            w.handle_incoming_signal(fav_msg(i, content=text))
+        self.assertEqual([c[0][0] for c in w.bark.push.call_args_list],
+                         [f"⭐ #alerts · {t}" for t in (ui.tr("bark.new_message"), ui.tr("bark.keyword", words="URGENT"),
+                                                       "TRIM", "CLOSED", "STOP OUT")])
+
+    def test_embed_only_alert_keeps_its_text(self):
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
+        w.handle_incoming_signal(dict(fav_msg(45, content=""), embeds=[{"title": "ENTRY", "description": "SPX 7000c @ 2.10"}]))
+        self.assertIn("SPX 7000c @ 2.10", w.bark.push.call_args[0][1])
+
+    def test_member_of_a_favorite_channel_is_pushed_once_as_channel(self):
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
+        message = fav_msg(46)
+        message["author"]["username"] = "junk_man"                         # watched member, Favorite channel
+        w.handle_incoming_signal(message)
+        w.bark.push.assert_called_once()
+        self.assertTrue(w.bark.push.call_args[0][0].startswith("⭐ #alerts"))
 
     def test_history_is_never_pushed(self):
         w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
@@ -284,7 +350,7 @@ class TestBarkTrigger(WindowCase):
     def test_close_signal_is_labelled(self):
         w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
         w.handle_incoming_signal(fav_msg(2, content="STOP OUT SPX 7000c"))
-        self.assertTrue(w.bark.push.call_args[0][1].startswith("CLOSED"))
+        self.assertTrue(w.bark.push.call_args[0][0].endswith("STOP OUT"))
 
     def test_disabled_or_non_favorite_or_noise_does_not_push(self):
         w = self.window(bark_enabled=False, bark_device_key=FAKE_KEY)
@@ -306,6 +372,7 @@ class TestBarkTrigger(WindowCase):
         dialog = ui.SettingsDialog(w, w.config)
         self.addCleanup(dialog.close)
         self.assertEqual(dialog.bark_key_input.echoMode(), ui.QLineEdit.EchoMode.Password)
+        self.assertEqual(dialog.bark_sound_input.text(), "glass")
         dialog.bark_server_input.setText(" https://bark.example.com ")
         dialog.bark_group_input.setText("")
         dialog.bark_ttl_spin.setValue(120)

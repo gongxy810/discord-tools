@@ -91,12 +91,12 @@
 
 #### 📱 Bark 手机推送
 - 设置 → **Bark 推送**：打开开关，选择通知级别（默认 **时效性**，另有 **普通**、**重要警告**、**静默**），填写 **Bark Key**。**Bark 服务器** 默认 `https://api.day.app`，也可以填自建地址；Key 一栏也可以直接粘贴完整推送 URL。
-- 可选项：**Bark 分组**（默认 `discord`）、**Bark 保留时长**（默认 600 秒，即 Bark App 保留这条存档消息的时间，0 = 不过期）、**Bark 铃声**（Bark 铃声名，如 `minuet`）、**Bark 图标**、**Bark 标题**。
+- 可选项：**Bark 分组**（默认 `discord`）、**Bark 保留时长**（默认 600 秒，即 Bark App 保留这条存档消息的时间，0 = 不过期）、**Bark 铃声**（默认 `glass`）、**Bark 图标**（自动跟随应用图标）、**Bark 标题**。
 - 详细步骤见 [Bark 手机实时推送配置教程](#bark-手机实时推送配置教程)。
 - 每条消息只推一次：⭐ 收藏频道的所有新消息，以及其他监控频道 / 成员中的交易信号（开仓 / 减仓 / 止损）和**强提醒关键词**命中。普通聊天、噪音关键词消息和加载的历史消息不会推送。
 - **休眠时段不影响 Bark**：桌面悬浮窗继续静音，手机仍会收到提醒；不想被打扰时可使用 iOS 专注 / 勿扰模式，或关闭 Bark 开关。
 - 点击手机通知可直接打开对应的 Discord 消息。
-- 推送内容精简：标题为「服务器 · 频道 · 发送者」；正文第一行是状态（**OPEN / TRIM / STOP OUT / CLOSED** · 合约 · ET 时间），下面是消息原文，截断到约 240 字。
+- 标题直接说明触发来源：收藏频道为 `⭐ #频道 · 触发类型`，其他来源的信号或关键词为 `👤 发言人 · 触发类型 · #频道`。正文包含关键信息、消息原文（约 240 字）和原消息链接。
 - 推送在后台线程发送，超时 3 秒，主界面和悬浮窗不会因此卡顿；失败只写入 `~/.local/state/dennis-tape-monitor/bark.log`（Key 已脱敏），不会弹窗打断盯盘。
 - Key 只保存在本机配置文件里（设置界面中以密码形式隐藏），也可以用环境变量 `BARK_DEVICE_KEY` / `BARK_SERVER` 提供；`config.example.json` 里只有空占位。
 
@@ -223,7 +223,7 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
   "bark_group": "discord",
   "bark_level": "timeSensitive",
   "bark_ttl": 600,
-  "bark_sound": "",
+  "bark_sound": "glass",
   "bark_icon": "",
   "bark_title": ""
 }
@@ -248,19 +248,49 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 
 **推送太多？** 在设置中修改 **强信号关键词**（默认 `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC`），删掉 `SL`、`TP`、`STOP` 这类过短或常见的词；或把不关心的词加入 **降噪关键词**。这两个列表同时影响桌面悬浮窗的高亮。开仓 / 减仓 / 止损信号是单独识别的，不含强信号关键词也会推送。
 
-### 4. 自定义图标、名称与提示音
+### 4. 推送文案格式
 
-**图标（`bark_icon`）**：在 **Bark 图标** 填入可公开访问的 `https://` 正方形图片直链（PNG / JPG），例如 `https://example.com/icon.png`。需要 iOS 15 或更高版本，链接必须直接打开图片而不是网页。留空或不是 `https://` 时使用 Bark 默认图标。
+**⭐ 收藏频道**：先显示频道，再显示触发类型。
+
+```text
+⭐ #spx-alerts · ENTRY
+Sam · SPX 7000c · 01-02 10:04:05 ET
+BTO SPX 7000c @ 2.10, small size
+https://discord.com/channels/...
+```
+
+**👤 其他监控频道 / 成员的信号或关键词**：先显示发言人，再显示信号或关键词，最后是所在频道。
+
+```text
+👤 Sam · 关键词 TP · #trading-floor
+Example Server · 01-02 10:04:05 ET
+TP 1 is close, watch the level
+https://discord.com/channels/...
+```
+
+触发类型包括：
+- `ENTRY`（开仓）、`TRIM`（减仓）、`STOP OUT`（止损）、`CLOSED`（ALL OUT / STC 平仓）
+- `关键词 …`：没有识别到信号时，显示命中的强信号关键词
+- `新消息`：收藏频道的其他消息
+
+「关键词」和「新消息」跟随软件语言。监控成员在收藏频道发言时只推一次，使用 ⭐ 格式。点击通知可打开 Discord 原消息。
+
+### 5. 自定义图标、名称与提示音
+
+**图标**：推送自动使用你在 设置 → **应用图标** 中选中的应用 / 快捷方式图标，需要 iOS 15 或更高版本。优先级：
+1. 当前选中的应用图标。8 款内置图标在本仓库中都有公开的 `https://` 直链，手机会从 `raw.githubusercontent.com` 下载。
+2. **Bark 图标**（`bark_icon`）：仅当选中的应用图标没有公开直链时使用。填入可公开访问的 `https://` 正方形图片直链（PNG / JPG），例如 `https://example.com/icon.png`。
+3. 都没有时不传图标，Bark 显示自带图标。本地文件路径不会被发送。
 
 **名称（`bark_title` 与 `bark_group`）**
-- **标题**是通知第一行的粗体字，默认为 `服务器 · #频道 · 发送者`。在 **Bark 标题** 中填写自己的文字和以下字段即可修改：`{server}`、`{channel}`、`{author}`、`{status}`、`{contract}`、`{time}`。各部分用 ` · ` 分隔，内容为空的部分会自动去掉。
-  - 例如 `{status} · {contract} · {author}` 显示为 `OPEN · SPX 7000c · Sam`。
+- **标题**是通知第一行的粗体字，默认格式见第 4 节。在 **Bark 标题** 中填写自己的文字和以下字段即可修改：`{server}`、`{channel}`、`{author}`、`{trigger}`、`{status}`（仅信号）、`{contract}`、`{time}`。填写后会同时替换两种默认标题。各部分用 ` · ` 分隔，内容为空的部分会自动去掉。
+  - 例如 `{status} · {contract} · {author}` 显示为 `ENTRY · SPX 7000c · Sam`。
 - **分组**（默认 `discord`）不会显示在标题里，它用于在通知中心把通知叠在一起，并在 Bark App 的历史消息中分类。在 **Bark 分组** 中修改。
 - App 名称「Bark」本身无法修改。
 
-**提示音（`bark_sound`）**：在 Bark App 的「铃声」列表中试听内置提示音，把准确名称填入 **Bark 铃声**，不带 `.caf`。例如 `alarm`、`bell`、`chime`、`minuet`、`glass`、`horn`、`silence`。留空使用 Bark 默认铃声。
+**提示音（`bark_sound`）**：默认 `glass`。想更换时，在 Bark App 的「铃声」列表中试听内置提示音，把准确名称填入 **Bark 铃声**，不带 `.caf`。例如 `alarm`、`bell`、`chime`、`minuet`、`horn`、`silence`。留空则恢复为 `glass`。
 
-### 5. 排错
+### 6. 排错
 - 推送失败会写入 `~/.local/state/dennis-tape-monitor/bark.log`（Windows 上 `~` 即 `%USERPROFILE%`），Key 已自动脱敏。首次失败后才会生成该文件。
 - `no valid device key`：Key 为空或含有无效字符，请重新复制。
 - `HTTP 400`：通常是 Key 错误或已失效，请与 Bark App 中的 Key 核对。
