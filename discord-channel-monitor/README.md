@@ -92,7 +92,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 
 #### 📱 Bark phone push
 - Settings → **Bark push**: turn it on, pick a level (**Time sensitive** by default, **Active**, **Critical** or **Passive**), and enter your **Bark key**. **Bark server** defaults to `https://api.day.app` or can point at your self-hosted server; the key field also accepts a full push URL.
-- Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires), **Bark sound** (default `glass`), **Bark icon** (follows your app icon) and **Bark title**.
+- Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires), **Bark sound** (default `glass`), **Bark icon** (the speaker's avatar unless you set one) and **Bark title**.
 - Step-by-step guide: [Bark phone push setup](#bark-phone-push-setup).
 - Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. Ordinary chat, noise-keyword messages and loaded history are never pushed.
 - **Quiet hours do not mute Bark**: desktop pop-ups stay hidden, but alerts still reach your phone. Use iOS Focus / Do Not Disturb or the Bark switch to silence them.
@@ -278,10 +278,12 @@ The trigger is one of:
 
 ### 5. Icon, name and sound
 
-**Icon**: pushes automatically use the app / shortcut icon you picked in Settings → **App icon**. It needs iOS 15 or later. The order is:
-1. The chosen app icon. All 8 built-in icons have a public `https://` link in this repository, which your phone downloads from `raw.githubusercontent.com`.
-2. **Bark icon** (`bark_icon`), used only when the chosen app icon has no public link. Paste a public `https://` link to a square PNG or JPG, for example `https://example.com/icon.png`.
-3. Otherwise no icon is sent and Bark shows its own. Local file paths are never sent.
+**Icon**: pushes show the avatar of whoever posted the message. It needs iOS 15 or later. The order is:
+1. **Bark icon** (`bark_icon`), if you filled one in. It replaces the avatar on every push. Paste a public `https://` link to a square PNG or JPG, for example `https://example.com/icon.png`; anything that isn't `https://` is ignored.
+2. The speaker's Discord avatar: their avatar for that server, then their global avatar, then Discord's default avatar. For webhooks, bots and embed-only messages without an avatar, the embed's author icon is used before the default one.
+3. If the message has no avatar data, the app / shortcut icon you picked in Settings → **App icon**.
+
+Your phone downloads the picture from `cdn.discordapp.com` (avatars) or `raw.githubusercontent.com` (app icons). If it can't reach them, the notification still arrives, with Bark's own icon. Local file paths are never sent.
 
 **Name (`bark_title` and `bark_group`)**
 - **Title** is the bold first line of the notification. The default formats are shown in section 4. To change it, fill in **Bark title** with your own text and any of these fields: `{server}`, `{channel}`, `{author}`, `{trigger}`, `{status}` (signals only), `{contract}`, `{time}`. Your title then replaces both default formats. Separate parts with ` · `; a part that ends up empty is dropped.
@@ -307,5 +309,5 @@ The trigger is one of:
 - **Your data stays on your computer and is never uploaded**:
   - Config file: `~/.dennis_tape_monitor_config.json`
   - Message history, avatar and image caches, imported sounds: `~/.local/state/dennis-tape-monitor/`
-- **Bark push is the one exception and is off by default.** When you turn it on, the short summary of each pushed alert and its Discord message link go to the Bark server you choose, and from there to Apple's push service.
+- **Bark push is the one exception and is off by default.** When you turn it on, the short summary of each pushed alert, its Discord message link and the speaker's avatar link go to the Bark server you choose, and from there to Apple's push service.
 - The tool only reads messages; it never sends anything for you. Using a user token is automation; judge the risk under Discord's Terms of Service yourself.

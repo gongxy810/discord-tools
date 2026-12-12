@@ -1,5 +1,6 @@
 """Discord avatar URLs plus a background downloader with disk + memory cache."""
 import hashlib
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,13 +15,52 @@ def avatar_url(author: dict, size: int = 64) -> str:
     if user_id and avatar:
         return f"https://cdn.discordapp.com/avatars/{user_id}/{avatar}.png?size={size}"
     discriminator = str(author.get("discriminator") or "0")
-    if discriminator not in ("", "0", "0000") and discriminator.isdigit():
+    if discriminator != "0" and discriminator.isdigit():
         index = int(discriminator) % 5
     elif user_id.isdigit():
         index = (int(user_id) >> 22) % 6
     else:
         index = 0
     return f"https://cdn.discordapp.com/embed/avatars/{index}.png"
+
+
+_HASH_RE = re.compile(r"^\w+$", re.ASCII)
+
+
+def _embed_icon(message: dict) -> str:
+    """author.icon_url (https only) of the first embed that has one."""
+    for embed in message.get("embeds") or []:
+        author = embed.get("author") if isinstance(embed, dict) else None
+        icon = str((author or {}).get("icon_url") or "").strip() if isinstance(author, dict) else ""
+        if icon.startswith("https://"):
+            return icon
+    return ""
+
+
+def speaker_avatar_url(message: dict, size: int = 256) -> str:
+    """Public avatar link of whoever posted `message`, or "" if the message has no avatar data.
+
+    Server avatar, then global avatar, then (webhook / bot / embed-only posts) the embed's author
+    icon, then Discord's default avatar. A person's own post never takes the icon of a link
+    preview, which belongs to the linked site."""
+    message = message if isinstance(message, dict) else {}
+    author = message.get("author") if isinstance(message.get("author"), dict) else {}
+    member = message.get("member") if isinstance(message.get("member"), dict) else {}
+    user_id, guild_id = str(author.get("id") or ""), str(message.get("guild_id") or "")
+    if user_id.isdigit():
+        server_avatar = str(member.get("avatar") or "")
+        if guild_id.isdigit() and _HASH_RE.match(server_avatar):
+            return (f"https://cdn.discordapp.com/guilds/{guild_id}/users/{user_id}/avatars/"
+                    f"{server_avatar}.png?size={size}")
+        if _HASH_RE.match(str(author.get("avatar") or "")):
+            return avatar_url(author, size)
+    if message.get("webhook_id") or author.get("bot") or not str(message.get("content") or "").strip():
+        icon = _embed_icon(message)
+        if icon:
+            return icon
+    if user_id.isdigit() and "avatar" in author:          # known to have none: Discord's default
+        return avatar_url(dict(author, avatar=None), size)
+    return ""
 
 
 class AvatarDownloader:

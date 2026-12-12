@@ -39,7 +39,7 @@ DEFAULTS = {
     "bark_level": DEFAULT_LEVEL,
     "bark_ttl": DEFAULT_TTL,      # archived message lifetime in the Bark app
     "bark_sound": DEFAULT_SOUND,  # a Bark ringtone name; "" means the default too
-    "bark_icon": "",              # https:// image link, used when the app icon has no public link
+    "bark_icon": "",              # https:// image link, replaces the speaker's avatar
     "bark_title": "",             # title template, see format_title(); "" -> server · channel · author
 }
 RENAMED = {"bark_key": "bark_device_key", "bark_server": "bark_server_url"}
@@ -121,10 +121,10 @@ def sound_of(cfg: dict) -> str:
     return str(cfg.get("bark_sound") or "").strip() or DEFAULT_SOUND
 
 
-def icon_of(cfg: dict) -> str:
-    """Public link of the app / shortcut icon chosen in Settings, else the custom `bark_icon`.
-    "" unless it is an https:// URL with a host (local paths are never sent)."""
-    for icon in (PUBLIC_ICONS.get(str(cfg.get("app_icon") or "")), cfg.get("bark_icon")):
+def icon_of(cfg: dict, avatar: str = "") -> str:
+    """The custom `bark_icon`, else the speaker's `avatar`, else the public link of the app icon
+    chosen in Settings. Only https:// URLs with a host count (local paths are never sent)."""
+    for icon in (cfg.get("bark_icon"), avatar, PUBLIC_ICONS.get(str(cfg.get("app_icon") or ""))):
         icon = str(icon or "").strip()
         try:
             parts = urlsplit(icon)
@@ -174,7 +174,7 @@ def compose(where: str, author: str, content: str, contract: str = "", status: s
     return _clip(title, TITLE_MAX), "\n".join(p for p in (head, text, link) if p) or "-"
 
 
-def build_request(cfg: dict, title: str, body: str, link: str = "") -> tuple:
+def build_request(cfg: dict, title: str, body: str, link: str = "", avatar: str = "") -> tuple:
     """(url, json_payload) for Bark's POST /push, or (None, None) without a usable key.
     The device key travels in the JSON body, so it never shows up in a URL."""
     server, key = resolve_target(cfg)
@@ -186,7 +186,7 @@ def build_request(cfg: dict, title: str, body: str, link: str = "") -> tuple:
     ttl = ttl_of(cfg)
     if ttl:
         payload["ttl"] = ttl
-    icon = icon_of(cfg)
+    icon = icon_of(cfg, avatar)
     if icon:
         payload["icon"] = icon
     if link:
@@ -202,11 +202,11 @@ class BarkNotifier:
         self._session = session or requests.Session()     # keep-alive: no new TLS handshake per push
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="bark")
 
-    def push(self, title: str, body: str, link: str = ""):
+    def push(self, title: str, body: str, link: str = "", avatar: str = ""):
         cfg = self._get_config() or {}
         if not cfg.get("bark_enabled"):
             return None
-        url, payload = build_request(cfg, title, body, link)
+        url, payload = build_request(cfg, title, body, link, avatar)
         if url is None:
             log.warning("Bark enabled but no valid device key; push skipped")
             return None

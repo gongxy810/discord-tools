@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import bark_notifier as bark
+from avatar_cache import speaker_avatar_url
 
 try:
     from test_signals_toast_settings import WindowCase
@@ -135,7 +136,18 @@ class TestBarkConfig(unittest.TestCase):
         for key, link in bark.PUBLIC_ICONS.items():
             self.assertTrue(link.startswith("https://") and link.endswith(f"/assets/icons/{key}.png"))
             self.assertTrue(Path(icon_files(key)[0]).exists())
-            self.assertEqual(bark.icon_of({"app_icon": key, "bark_icon": custom}), link)
+            self.assertEqual(bark.icon_of({"app_icon": key, "bark_icon": ""}), link)
+            self.assertEqual(bark.icon_of({"app_icon": key, "bark_icon": custom}), custom)
+
+    def test_icon_priority_custom_then_avatar_then_app_icon(self):
+        custom, avatar = "https://example.com/icon.png", "https://cdn.discordapp.com/embed/avatars/1.png"
+        cfg = {"bark_device_key": FAKE_KEY, "app_icon": "01_pulse"}
+        def icon(extra, *args):
+            return bark.build_request(dict(cfg, **extra), "t", "b", "", *args)[1]["icon"]
+        self.assertEqual(icon({"bark_icon": custom}, avatar), custom)
+        self.assertEqual(icon({"bark_icon": "http://example.com/a.png"}, avatar), avatar)   # not https: ignored
+        self.assertEqual(icon({}, avatar), avatar)
+        self.assertEqual(icon({}, ""), bark.PUBLIC_ICONS["01_pulse"])
 
     def test_icon_fallback_when_app_icon_has_no_link(self):
         custom = "https://example.com/icon.png"
@@ -219,6 +231,51 @@ class TestBarkConfig(unittest.TestCase):
         self.assertEqual(example.get("bark_device_key", ""), "")
 
 
+class TestSpeakerAvatar(unittest.TestCase):
+    CDN = "https://cdn.discordapp.com"
+    UID = 5 << 22                                                  # (id >> 22) % 6 == 5
+
+    def url(self, author=None, **message):
+        return speaker_avatar_url(dict({"content": "hi", "guild_id": "777",
+                                        "author": dict({"id": str(self.UID)}, **(author or {}))}, **message))
+
+    def test_server_avatar_wins(self):
+        self.assertEqual(self.url({"avatar": "globalhash"}, member={"avatar": "a_serverhash"}),
+                         f"{self.CDN}/guilds/777/users/{self.UID}/avatars/a_serverhash.png?size=256")
+        expected = f"{self.CDN}/avatars/{self.UID}/globalhash.png?size=256"
+        self.assertEqual(self.url({"avatar": "globalhash"}, member={"avatar": "serverhash"}, guild_id=None), expected)
+
+    def test_global_avatar(self):
+        for member in ({}, {"avatar": None}, None):
+            self.assertEqual(self.url({"avatar": "globalhash"}, member=member),
+                             f"{self.CDN}/avatars/{self.UID}/globalhash.png?size=256")
+
+    def test_default_avatar_formulas(self):
+        for discriminator in ("0", "", None):
+            self.assertEqual(self.url({"avatar": None, "discriminator": discriminator}), f"{self.CDN}/embed/avatars/5.png")
+        self.assertEqual(self.url({"avatar": None, "discriminator": "1234"}), f"{self.CDN}/embed/avatars/4.png")
+        self.assertEqual(self.url({"avatar": None, "discriminator": "0000"}), f"{self.CDN}/embed/avatars/0.png")
+
+    def test_missing_avatar_data_gives_nothing(self):
+        self.assertEqual(self.url(), "")                           # no "avatar" field at all
+        for message in (None, {}, {"author": None}, {"author": {"avatar": None}}, {"author": {"id": "x", "avatar": "h"}},
+                        {"author": "Sam", "member": "x", "embeds": ["x", {"author": "y"}]}):
+            self.assertEqual(speaker_avatar_url(message), "")
+
+    def test_embed_icon_for_webhooks_bots_and_embed_only(self):
+        icon = "https://example.com/bot.png"
+        embeds = [{"title": "no author"}, {"author": {"name": "Bot", "icon_url": icon}}]
+        none = {"avatar": None}
+        self.assertEqual(self.url(none, webhook_id="9", embeds=embeds), icon)
+        self.assertEqual(self.url(dict(none, bot=True), embeds=embeds), icon)
+        self.assertEqual(self.url(none, content="", embeds=embeds), icon)
+        default = f"{self.CDN}/embed/avatars/5.png"
+        self.assertEqual(self.url(none, embeds=embeds), default)   # a person's link preview
+        self.assertEqual(self.url(none, webhook_id="9", embeds=[{"author": {"icon_url": "http://example.com/a.png"}}]), default)
+        self.assertEqual(self.url({"avatar": "own"}, webhook_id="9", embeds=embeds),
+                         f"{self.CDN}/avatars/{self.UID}/own.png?size=256")
+
+
 class TestBarkSending(unittest.TestCase):
     def test_disabled_sends_nothing(self):
         session = FakeSession()
@@ -285,13 +342,22 @@ class TestBarkTrigger(WindowCase):
         w.handle_incoming_signal(fav_msg(1))
         w.handle_incoming_signal(fav_msg(1))                   # same id: no second push
         w.bark.push.assert_called_once()
-        title, body, _link = w.bark.push.call_args[0]
+        title, body, *_rest = w.bark.push.call_args[0]
         self.assertEqual(title, "⭐ #alerts · ENTRY")
         self.assertIn("someone", body.splitlines()[0])
         self.assertIn("/channels/777/", body.splitlines()[-1])
         self.assertIn("SPX 7000c", body)
         self.assertIn("ET", body)
         self.assertEqual(w.bark.push.call_args[0][2], f"https://discord.com/channels/777/{FAV}/20001")
+
+    def test_push_carries_speaker_avatar(self):
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
+        for i, channel in ((50, FAV), (51, "123")):
+            message = fav_msg(i, channel=channel)
+            message["author"]["avatar"] = "globalhash"
+            w.handle_incoming_signal(message)
+            self.assertEqual(w.bark.push.call_args[0][3],
+                             f"https://cdn.discordapp.com/avatars/{3000 + i}/globalhash.png?size=256")
 
     def test_custom_title_is_used(self):
         w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY, bark_title="{author} · {contract}")

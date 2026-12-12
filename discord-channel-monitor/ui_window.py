@@ -28,7 +28,7 @@ from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
 from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_key, toasts_allowed
 from member_watch import DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
 from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
-from avatar_cache import AvatarDownloader, avatar_url
+from avatar_cache import AvatarDownloader, avatar_url, speaker_avatar_url
 from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
                    UI_FONT_CSS, EdgeTab, GlassIconButton, StatusDot, accent_colors, accent_key, app_icon,
                    app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss,
@@ -4617,7 +4617,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                                        extract_contract(text), status, self._et_time(message),
                                        self.config.get("bark_title", ""), trigger=trigger, favorite=favorite,
                                        link=link, focus=words[0] if words else "")
-            return self.bark.push(title, body, link)
+            return self.bark.push(title, body, link, speaker_avatar_url(message))
         except Exception as e:
             print(f"[DiscordChannelMonitor] Bark push skipped: {e}", file=sys.stderr)
             return None
