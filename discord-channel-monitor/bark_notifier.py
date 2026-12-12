@@ -32,10 +32,13 @@ DEFAULTS = {
     "bark_level": DEFAULT_LEVEL,
     "bark_ttl": DEFAULT_TTL,      # archived message lifetime in the Bark app
     "bark_sound": "",             # "" -> the Bark app's default tone
+    "bark_icon": "",              # https:// image link; "" -> Bark's own icon
+    "bark_title": "",             # title template, see format_title(); "" -> server · channel · author
 }
 RENAMED = {"bark_key": "bark_device_key", "bark_server": "bark_server_url"}
 
 log = logging.getLogger("discord_monitor.bark")
+_FIELD_RE = re.compile(r"\{(\w+)\}")
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
 
 
@@ -107,10 +110,32 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def icon_of(cfg: dict) -> str:
+    """The custom icon link, or "" unless it is an https:// URL with a host."""
+    icon = str(cfg.get("bark_icon") or "").strip()
+    try:
+        parts = urlsplit(icon)
+    except ValueError:
+        return ""
+    return icon if parts.scheme == "https" and parts.netloc else ""
+
+
+def format_title(template: str, values: dict) -> str:
+    """Fill {server} {channel} {author} {status} {contract} {time}; unknown names stay as typed.
+    A " · " part left empty (e.g. no contract in the message) is dropped."""
+    parts = [_FIELD_RE.sub(lambda m: str(values.get(m.group(1), m.group(0)) or ""), part).strip()
+             for part in str(template or "").split("·")]
+    return " · ".join(p for p in parts if p)
+
+
 def compose(where: str, author: str, content: str, contract: str = "", status: str = "",
-            time_str: str = "") -> tuple:
-    """(title, body): channel/member up top; status · contract · ET time, then the text."""
-    title = _clip(" · ".join(p for p in (where, author) if p) or "Favorite", TITLE_MAX)
+            time_str: str = "", template: str = "") -> tuple:
+    """(title, body): channel/member up top; status · contract · ET time, then the text.
+    `where` is "server · #channel" (or just the channel); `template` customises the title."""
+    server, _sep, channel = str(where or "").rpartition(" · ")
+    title = format_title(template, {"server": server, "channel": channel, "author": author, "status": status,
+                                    "contract": contract, "time": time_str})
+    title = _clip(title or " · ".join(p for p in (where, author) if p) or "Favorite", TITLE_MAX)
     head = " · ".join(p for p in (status, contract, f"{time_str} ET" if time_str else "") if p)
     room = max(1, BODY_MAX - len(head) - 1) if head else BODY_MAX
     body = "\n".join(p for p in (head[:BODY_MAX], _clip(content, room)) if p)[:BODY_MAX] or "-"
@@ -130,6 +155,9 @@ def build_request(cfg: dict, title: str, body: str, link: str = "") -> tuple:
         payload["ttl"] = ttl
     if sound:
         payload["sound"] = sound
+    icon = icon_of(cfg)
+    if icon:
+        payload["icon"] = icon
     if link:
         payload["url"] = link
     return f"{server}/push", payload

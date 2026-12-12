@@ -1138,6 +1138,11 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.bark_group_input.setPlaceholderText(BARK_DEFAULTS["bark_group"])
         self.bark_sound_input = QLineEdit(str(self.config.get("bark_sound") or ""))
         self.bark_sound_input.setPlaceholderText(tr("settings.bark_sound_ph"))
+        self.bark_icon_input = QLineEdit(str(self.config.get("bark_icon") or ""))
+        self.bark_icon_input.setPlaceholderText(tr("settings.bark_icon_ph"))
+        self.bark_title_input = QLineEdit(str(self.config.get("bark_title") or ""))
+        self.bark_title_input.setPlaceholderText("{server} · {channel} · {author}")
+        self.bark_title_input.setToolTip("{server} {channel} {author} {status} {contract} {time}")
         self.bark_ttl_spin = QSpinBox()
         self.bark_ttl_spin.setRange(0, BARK_MAX_TTL)
         self.bark_ttl_spin.setSingleStep(60)
@@ -1157,6 +1162,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                            ("bark", bark_row), ("bark_server", self.bark_server_input),
                            ("bark_key", self.bark_key_input), ("bark_group", self.bark_group_input),
                            ("bark_ttl", self.bark_ttl_spin), ("bark_sound", self.bark_sound_input),
+                           ("bark_icon", self.bark_icon_input), ("bark_title", self.bark_title_input),
                            ("theme", self.theme_check), ("accent", self.accent_combo),
                            ("icon", self.icon_combo), ("bg", bg_row), ("overlay", overlay_row),
                            ("auto_hide", self.auto_hide_check),
@@ -1328,6 +1334,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.bark_server_input.setPlaceholderText(tr("settings.bark_server_ph"))
         self.bark_key_input.setPlaceholderText(tr("settings.bark_key_ph"))
         self.bark_sound_input.setPlaceholderText(tr("settings.bark_sound_ph"))
+        self.bark_icon_input.setPlaceholderText(tr("settings.bark_icon_ph"))
         self.bark_ttl_spin.setSpecialValueText(tr("settings.bark_ttl_never"))
         for mute_btn, reset_btn, tip in ((self.watch_mute_all_btn, self.watch_reset_btn, "settings.watch_reset_tip"),
                                          (self.fav_mute_all_btn, self.fav_reset_btn, "settings.fav_reset_tip")):
@@ -1623,6 +1630,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             "bark_group": self.bark_group_input.text().strip() or BARK_DEFAULTS["bark_group"],
             "bark_ttl": self.bark_ttl_spin.value(),
             "bark_sound": self.bark_sound_input.text().strip(),
+            "bark_icon": self.bark_icon_input.text().strip(),
+            "bark_title": self.bark_title_input.text().strip(),
             "strong_keywords": self.strong_input.text().strip(),
             "noise_keywords": self.noise_input.text().strip(),
             "watch_slots": self.watch_count_spin.value(),
@@ -4600,7 +4609,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             text = readable_text(message)
             status = "CLOSED" if parsed.get("closed") else self.BARK_STATUS.get(classify_message(message), "")
             title, body = bark_compose(parsed.get("channel_name", ""), parsed.get("author_name", ""), text,
-                                       extract_contract(text), status, self._et_time(message))
+                                       extract_contract(text), status, self._et_time(message),
+                                       self.config.get("bark_title", ""))
             return self.bark.push(title, body, web_message_link(message))
         except Exception as e:
             print(f"[DiscordChannelMonitor] Bark push skipped: {e}", file=sys.stderr)

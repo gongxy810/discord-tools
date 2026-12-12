@@ -92,7 +92,8 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 
 #### 📱 Bark phone push
 - Settings → **Bark push**: turn it on, pick a level (**Time sensitive** by default, **Active**, **Critical** or **Passive**), and enter your **Bark key**. **Bark server** defaults to `https://api.day.app` or can point at your self-hosted server; the key field also accepts a full push URL.
-- Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires) and **Bark sound** (a Bark ringtone name such as `minuet`).
+- Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires) **Bark sound** (a Bark ringtone name such as `minuet`), **Bark icon** and **Bark title**.
+- Step-by-step guide: [Bark phone push setup](#bark-phone-push-setup).
 - Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. Ordinary chat, noise-keyword messages and loaded history are never pushed.
 - **Quiet hours do not mute Bark**: desktop pop-ups stay hidden, but alerts still reach your phone. Use iOS Focus / Do Not Disturb or the Bark switch to silence them.
 - Tapping the notification opens the message in Discord.
@@ -196,6 +197,76 @@ On first start, click ⚙ **Settings** (top right), enter your token and the ser
 ```
 
 ---
+
+## Bark phone push setup
+
+Get alerts on your iPhone through the free [Bark](https://github.com/Finb/Bark) app. Push is **off by default**.
+
+### 1. Prepare
+1. Install **Bark** from the App Store, open it and allow notifications.
+2. Bark's home page shows a test URL such as `https://api.day.app/YOUR_BARK_DEVICE_KEY/...`. Copy the part in the place of `YOUR_BARK_DEVICE_KEY`: that is your **Device Key**.
+
+> Anyone with your Device Key can send notifications to your phone. Don't share it, screenshot it or commit it.
+
+### 2. Turn it on
+1. Open **Settings** and scroll to **Bark push**.
+2. Tick **Push Favorites, trade signals and strong keywords to my phone (Bark)**.
+3. Paste your key into **Bark key** (`bark_device_key`). Leave **Bark server** at `https://api.day.app` unless you host your own.
+4. Click **Save**.
+
+Settings are stored only in `~/.dennis_tape_monitor_config.json` on your PC:
+
+```json
+{
+  "bark_enabled": true,
+  "bark_device_key": "YOUR_BARK_DEVICE_KEY",
+  "bark_server_url": "https://api.day.app",
+  "bark_group": "discord",
+  "bark_level": "timeSensitive",
+  "bark_ttl": 600,
+  "bark_sound": "",
+  "bark_icon": "",
+  "bark_title": ""
+}
+```
+
+To keep the key out of the file, leave **Bark key** empty and set the environment variable `BARK_DEVICE_KEY` instead (`BARK_SERVER` for the server).
+
+### 3. What gets pushed
+
+| Message | Pushed? |
+| --- | --- |
+| Any new message in a ⭐ Favorite channel | ✅ |
+| Entry / trim / stop-out signal in your other monitored channels or members | ✅ |
+| **Strong keyword** hit in your other monitored channels or members | ✅ |
+| Ordinary chat outside Favorites | ❌ |
+| Anything matching a **noise keyword** (Favorites too) | ❌ |
+| History loaded at startup | ❌ |
+
+Each message is pushed once. Quiet hours mute desktop pop-ups but **not** Bark.
+
+After a reconnect, the newest missed message of each Favorite channel may still be pushed.
+
+**Too many pushes?** In Settings, edit **Strong keywords** (default `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC`). Remove short or common words such as `SL`, `TP` and `STOP`, or add words you don't care about to **Noise keywords**. Both lists also control the highlighted desktop pop-ups. Entry / trim / stop-out signals are detected separately, so they are pushed even without a strong keyword.
+
+### 4. Icon, name and sound
+
+**Icon (`bark_icon`)**: paste a public `https://` link to a square PNG or JPG into **Bark icon**, for example `https://example.com/icon.png`. It needs iOS 15 or later, and the link must open the image itself, not a web page. Empty, or anything that isn't `https://`, uses Bark's own icon.
+
+**Name (`bark_title` and `bark_group`)**
+- **Title** is the bold first line of the notification. By default it is `server · #channel · author`. To change it, fill in **Bark title** with your own text and any of these fields: `{server}`, `{channel}`, `{author}`, `{status}`, `{contract}`, `{time}`. Separate parts with ` · `; a part that ends up empty is dropped.
+  - Example: `{status} · {contract} · {author}` shows `OPEN · SPX 7000c · Sam`.
+- **Group** (default `discord`) is not shown in the title. It stacks notifications together in Notification Center and sorts the message history in the Bark app. Change it in **Bark group**.
+- The app name "Bark" itself can't be changed.
+
+**Sound (`bark_sound`)**: open the sound list in the Bark app to hear the built-in tones, then type the exact name into **Bark sound**, without `.caf`. Examples: `alarm`, `bell`, `chime`, `minuet`, `glass`, `horn`, `silence`. Empty uses Bark's default tone.
+
+### 5. Troubleshooting
+- Failed pushes are written to `~/.local/state/dennis-tape-monitor/bark.log` (on Windows, `~` is `%USERPROFILE%`). The key is masked automatically. The file only appears after the first failure.
+- `no valid device key`: the key is empty or contains invalid characters. Copy it again.
+- `HTTP 400`: usually a wrong or expired key. Compare it with the one in the Bark app.
+- `ConnectionError` / `ConnectTimeout` / `ReadTimeout`: the PC couldn't reach the Bark server within 3 seconds. Check the network, proxy or server address.
+- Nothing in the log and nothing on the phone: check iOS notification permission and Focus mode for Bark, then check that the message matches the table above.
 
 ## Privacy & safety
 

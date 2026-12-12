@@ -113,6 +113,26 @@ class TestBarkConfig(unittest.TestCase):
         self.assertEqual(bark.ttl_of({"bark_ttl": "junk"}), 600)
         self.assertEqual(bark.ttl_of({"bark_ttl": -5}), 0)
 
+    def test_icon_only_sent_for_https_links(self):
+        link = "https://example.com/icon.png"
+        def payload(icon):
+            return bark.build_request({"bark_device_key": FAKE_KEY, "bark_icon": icon}, "t", "b")[1]
+        self.assertEqual(payload(f" {link} ")["icon"], link)
+        for bad in ("", None, "http://example.com/icon.png", "icon.png", "https://", "https://[bad", "file:///icon.png"):
+            self.assertNotIn("icon", payload(bad))
+        self.assertNotIn("icon", bark.build_request({"bark_device_key": FAKE_KEY}, "t", "b")[1])   # older config
+
+    def test_title_template(self):
+        def title(template, **kw):
+            args = dict(contract="SPX 7000c", status="OPEN", time_str="01-02 10:04:05", template=template)
+            return bark.compose("Server · #alerts", "Sam", "text", **dict(args, **kw))[0]
+        self.assertEqual(title(""), "Server · #alerts · Sam")
+        self.assertEqual(title("🔔 {status} · {contract} · {author}"), "🔔 OPEN · SPX 7000c · Sam")
+        self.assertEqual(title("{status} · {contract} · {author}", contract="", status=""), "Sam")
+        self.assertEqual(title("{contract}", contract=""), "Server · #alerts · Sam")       # nothing left: default
+        self.assertEqual(title("{server} {channel} {nope} {"), "Server #alerts {nope} {")  # typos never raise
+        self.assertEqual(bark.compose("#dm", "Sam", "x", template="{server} · {channel}")[0], "#dm")
+
     def test_old_key_names_are_migrated_by_load_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
@@ -230,6 +250,11 @@ class TestBarkTrigger(WindowCase):
         self.assertIn("ET", body)
         self.assertEqual(w.bark.push.call_args[0][2], f"https://discord.com/channels/777/{FAV}/20001")
 
+    def test_custom_title_is_used(self):
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY, bark_title="{author} · {contract}")
+        w.handle_incoming_signal(fav_msg(30))
+        self.assertEqual(w.bark.push.call_args[0][0], "someone · SPX 7000c")
+
     def test_signals_and_strong_rules_push_outside_favorites(self):
         w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY, strong_keywords="urgent", noise_keywords="recap")
         for i, text in ((10, "BTO SPX 7000c @ 2.10"), (11, "urgent: read this"), (12, "nice weather"),
@@ -285,7 +310,10 @@ class TestBarkTrigger(WindowCase):
         dialog.bark_group_input.setText("")
         dialog.bark_ttl_spin.setValue(120)
         dialog.bark_sound_input.setText("minuet")
+        dialog.bark_icon_input.setText(" https://example.com/icon.png ")
+        dialog.bark_title_input.setText("{status} · {author}")
         out = dialog.get_settings()
+        self.assertEqual((out["bark_icon"], out["bark_title"]), ("https://example.com/icon.png", "{status} · {author}"))
         self.assertEqual((out["bark_group"], out["bark_ttl"], out["bark_sound"]), ("discord", 120, "minuet"))
         self.assertEqual((out["bark_enabled"], out["bark_level"], out["bark_device_key"], out["bark_server_url"]),
                          (True, "active", FAKE_KEY, "https://bark.example.com"))

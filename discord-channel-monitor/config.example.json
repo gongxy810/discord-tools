@@ -26,5 +26,7 @@
   "bark_group": "discord",
   "bark_ttl": 600,
   "bark_sound": "",
+  "bark_icon": "",
+  "bark_title": "",
   "bark_level": "timeSensitive"
 }

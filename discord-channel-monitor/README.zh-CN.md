@@ -91,7 +91,8 @@
 
 #### 📱 Bark 手机推送
 - 设置 → **Bark 推送**：打开开关，选择通知级别（默认 **时效性**，另有 **普通**、**重要警告**、**静默**），填写 **Bark Key**。**Bark 服务器** 默认 `https://api.day.app`，也可以填自建地址；Key 一栏也可以直接粘贴完整推送 URL。
-- 可选项：**Bark 分组**（默认 `discord`）、**Bark 保留时长**（默认 600 秒，即 Bark App 保留这条存档消息的时间，0 = 不过期）、**Bark 铃声**（Bark 铃声名，如 `minuet`）。
+- 可选项：**Bark 分组**（默认 `discord`）、**Bark 保留时长**（默认 600 秒，即 Bark App 保留这条存档消息的时间，0 = 不过期）、**Bark 铃声**（Bark 铃声名，如 `minuet`）、**Bark 图标**、**Bark 标题**。
+- 详细步骤见 [Bark 手机实时推送配置教程](#bark-手机实时推送配置教程)。
 - 每条消息只推一次：⭐ 收藏频道的所有新消息，以及其他监控频道 / 成员中的交易信号（开仓 / 减仓 / 止损）和**强提醒关键词**命中。普通聊天、噪音关键词消息和加载的历史消息不会推送。
 - **休眠时段不影响 Bark**：桌面悬浮窗继续静音，手机仍会收到提醒；不想被打扰时可使用 iOS 专注 / 勿扰模式，或关闭 Bark 开关。
 - 点击手机通知可直接打开对应的 Discord 消息。
@@ -195,6 +196,76 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 ```
 
 ---
+
+## Bark 手机实时推送配置教程
+
+通过免费的 [Bark](https://github.com/Finb/Bark) App 在 iPhone 上接收提醒。推送**默认关闭**。
+
+### 1. 准备工作
+1. 在 App Store 安装 **Bark**，打开并允许通知。
+2. Bark 首页会显示形如 `https://api.day.app/YOUR_BARK_DEVICE_KEY/...` 的测试链接，复制其中 `YOUR_BARK_DEVICE_KEY` 位置的那一段，就是你的 **Device Key**。
+
+> 拿到 Device Key 的人都能给你的手机发通知，请勿分享、截图或提交到仓库。
+
+### 2. 软件内启用
+1. 打开 **设置**，滚动到 **Bark 推送**。
+2. 勾选 **收藏频道、交易信号和强提醒关键词推送到手机（Bark）**。
+3. 把 Key 粘贴到 **Bark Key**（`bark_device_key`）。**Bark 服务器** 保持默认 `https://api.day.app`，自建服务器才需要修改。
+4. 点击 **保存**。
+
+设置只保存在本机的 `~/.dennis_tape_monitor_config.json`：
+
+```json
+{
+  "bark_enabled": true,
+  "bark_device_key": "YOUR_BARK_DEVICE_KEY",
+  "bark_server_url": "https://api.day.app",
+  "bark_group": "discord",
+  "bark_level": "timeSensitive",
+  "bark_ttl": 600,
+  "bark_sound": "",
+  "bark_icon": "",
+  "bark_title": ""
+}
+```
+
+不想把 Key 写进文件时，可将 **Bark Key** 留空，改用环境变量 `BARK_DEVICE_KEY`（服务器对应 `BARK_SERVER`）。
+
+### 3. 触发规则
+
+| 消息 | 是否推送 |
+| --- | --- |
+| ⭐ 收藏频道的任意新消息 | ✅ |
+| 其他监控频道 / 成员的开仓、减仓、止损信号（entry / trim / stop-out） | ✅ |
+| 其他监控频道 / 成员命中**强信号关键词** | ✅ |
+| 收藏频道以外的普通聊天 | ❌ |
+| 命中**降噪关键词**的消息（收藏频道也一样） | ❌ |
+| 启动时加载的历史消息 | ❌ |
+
+每条消息只推一次。休眠时段只静音桌面悬浮窗，**不影响** Bark。
+
+断线重连后，每个收藏频道错过的最新一条消息仍可能会推送。
+
+**推送太多？** 在设置中修改 **强信号关键词**（默认 `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC`），删掉 `SL`、`TP`、`STOP` 这类过短或常见的词；或把不关心的词加入 **降噪关键词**。这两个列表同时影响桌面悬浮窗的高亮。开仓 / 减仓 / 止损信号是单独识别的，不含强信号关键词也会推送。
+
+### 4. 自定义图标、名称与提示音
+
+**图标（`bark_icon`）**：在 **Bark 图标** 填入可公开访问的 `https://` 正方形图片直链（PNG / JPG），例如 `https://example.com/icon.png`。需要 iOS 15 或更高版本，链接必须直接打开图片而不是网页。留空或不是 `https://` 时使用 Bark 默认图标。
+
+**名称（`bark_title` 与 `bark_group`）**
+- **标题**是通知第一行的粗体字，默认为 `服务器 · #频道 · 发送者`。在 **Bark 标题** 中填写自己的文字和以下字段即可修改：`{server}`、`{channel}`、`{author}`、`{status}`、`{contract}`、`{time}`。各部分用 ` · ` 分隔，内容为空的部分会自动去掉。
+  - 例如 `{status} · {contract} · {author}` 显示为 `OPEN · SPX 7000c · Sam`。
+- **分组**（默认 `discord`）不会显示在标题里，它用于在通知中心把通知叠在一起，并在 Bark App 的历史消息中分类。在 **Bark 分组** 中修改。
+- App 名称「Bark」本身无法修改。
+
+**提示音（`bark_sound`）**：在 Bark App 的「铃声」列表中试听内置提示音，把准确名称填入 **Bark 铃声**，不带 `.caf`。例如 `alarm`、`bell`、`chime`、`minuet`、`glass`、`horn`、`silence`。留空使用 Bark 默认铃声。
+
+### 5. 排错
+- 推送失败会写入 `~/.local/state/dennis-tape-monitor/bark.log`（Windows 上 `~` 即 `%USERPROFILE%`），Key 已自动脱敏。首次失败后才会生成该文件。
+- `no valid device key`：Key 为空或含有无效字符，请重新复制。
+- `HTTP 400`：通常是 Key 错误或已失效，请与 Bark App 中的 Key 核对。
+- `ConnectionError` / `ConnectTimeout` / `ReadTimeout`：3 秒内连不上 Bark 服务器，请检查网络、代理或服务器地址。
+- 日志没有内容、手机也没收到：检查 iOS 中 Bark 的通知权限和专注模式，再对照上面的表格确认该消息是否会推送。
 
 ## 注意事项与隐私安全
 
