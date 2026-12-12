@@ -93,7 +93,8 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 #### 📱 Bark phone push
 - Settings → **Bark push**: turn it on, pick a level (**Time sensitive** by default, **Active**, **Critical** or **Passive**), and enter your **Bark key**. **Bark server** defaults to `https://api.day.app` or can point at your self-hosted server; the key field also accepts a full push URL.
 - Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires) and **Bark sound** (a Bark ringtone name such as `minuet`).
-- Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. Ordinary chat, noise-keyword messages and loaded history are never pushed, and quiet hours mute pushes together with pop-ups.
+- Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. Ordinary chat, noise-keyword messages and loaded history are never pushed.
+- **Quiet hours do not mute Bark**: desktop pop-ups stay hidden, but alerts still reach your phone. Use iOS Focus / Do Not Disturb or the Bark switch to silence them.
 - Tapping the notification opens the message in Discord.
 - The push is short. The title is server · channel · author. The body starts with a status line (**OPEN / TRIM / STOP OUT / CLOSED** · contract · ET time), followed by the message text, cut to about 240 characters.
 - Sending runs on background threads with a 3-second timeout, so the window and pop-ups never wait for it. A failed push is only written to `~/.local/state/dennis-tape-monitor/bark.log` (key masked); no error dialog interrupts you.

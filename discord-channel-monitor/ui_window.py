@@ -4590,11 +4590,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
     def bark_push(self, message: dict, parsed: dict = None):
         """Hand an alert to Bark, once per message id (returns at once; a worker thread sends).
-        Follows the same quiet-hours rule as the pop-up."""
+        Not muted by quiet hours: those only silence the desktop pop-ups and sounds."""
         try:
             message_id = str(message.get("id") or "")
-            if (not self.config.get("bark_enabled") or not toasts_allowed(self.config)
-                    or (message_id and message_id in self._barked_ids)):
+            if not self.config.get("bark_enabled") or (message_id and message_id in self._barked_ids):
                 return None
             self._barked_ids.add(message_id)
             parsed = parsed or dict(custom_message_toast(message, self.names), closed=is_close_signal(message))

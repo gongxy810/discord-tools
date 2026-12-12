@@ -243,11 +243,18 @@ class TestBarkTrigger(WindowCase):
             w.handle_incoming_signal(dict(fav_msg(20, channel=channel), _history_load=True))
         w.bark.push.assert_not_called()
 
-    def test_quiet_hours_suppress_push(self):
-        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
-        with mock.patch.object(ui, "toasts_allowed", return_value=False):
-            w.handle_incoming_signal(fav_msg(21))
-        w.bark.push.assert_not_called()
+    def test_quiet_hours_mute_popups_but_not_push(self):
+        # Start == now + 1 h, end == now + 2 h (ET): always outside the active window.
+        now = ui.datetime.now(ui.NY_TZ)
+        start, end = (f"{(now.hour + h) % 24:02d}:{now.minute:02d}" for h in (1, 2))
+        w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY, active_hours_enabled=True,
+                        active_start=start, active_end=end, quiet_hide_toast=True)
+        self.assertFalse(ui.toasts_allowed(w.config))
+        w.handle_incoming_signal(fav_msg(21))                                  # Favorite
+        w.handle_incoming_signal(fav_msg(22, channel="123"))                   # trade signal elsewhere
+        w.handle_incoming_signal(fav_msg(23, channel="123", content="hello"))  # ordinary chat
+        self.assertEqual(w.bark.push.call_count, 2)
+        self.assertEqual(w.toast_stack(), [])
 
     def test_close_signal_is_labelled(self):
         w = self.window(bark_enabled=True, bark_device_key=FAKE_KEY)
