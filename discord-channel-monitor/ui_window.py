@@ -41,6 +41,7 @@ from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
 from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
                             SoundImportError, SoundLibrary, parse_start)
 from alert_parser import classify_message, message_text
+from bark_preview import BarkPreview
 from bark_notifier import (DEFAULTS as BARK_DEFAULTS, DEFAULT_LEVEL as BARK_DEFAULT_LEVEL, LEVELS as BARK_LEVELS,
                            MAX_TTL as BARK_MAX_TTL, BarkNotifier, compose as bark_compose, migrate as migrate_bark,
                            setup_file_log as setup_bark_log, sound_of as bark_sound_of, ttl_of as bark_ttl_of)
@@ -348,6 +349,40 @@ def round_avatar_pixmap(data: bytes, size: int = 30) -> QPixmap:
     painter.drawPixmap(0, 0, source)
     painter.end()
     return result
+
+def message_et_time(message) -> str:
+    try:
+        moment = datetime.fromisoformat(str(message.get("timestamp")).replace("Z", "+00:00"))
+    except Exception:
+        moment = datetime.now(NY_TZ)
+    return moment.astimezone(NY_TZ).strftime("%m-%d %H:%M:%S")
+
+
+def bark_wanted(message: dict, rule: str, favorite: bool) -> bool:
+    """Favorite channels push everything but noise; elsewhere only a trade signal (entry / trim /
+    stop-out) or a strong-keyword hit does."""
+    return rule != "noise" and (favorite or rule == "strong" or is_trade_signal(message))
+
+
+BARK_STATUS = {"entry": "ENTRY", "trim": "TRIM"}
+
+
+def bark_alert(message: dict, names, rules: KeywordRules, template: str, favorite: bool) -> tuple:
+    """(title, body, link, avatar url) of the push for `message`; shared by real pushes and the
+    Settings preview."""
+    parsed = custom_message_toast(message, names)
+    # Embed text included: bot alerts often have no plain content at all.
+    text = resolve_mentions(message_text(message), names, message) or parsed.get("content", "")
+    status = close_label(message) or BARK_STATUS.get(classify_message(message), "")
+    words = strong_hits(rules, message)
+    # What set it off: the signal, else the keywords, else just a new Favorite message.
+    trigger = status or (tr("bark.keyword", words=", ".join(words)) if words else tr("bark.new_message"))
+    link = web_message_link(message)
+    title, body = bark_compose(parsed.get("channel_name", ""), parsed.get("author_name", ""), text,
+                               extract_contract(text), status, message_et_time(message), template,
+                               trigger=trigger, favorite=favorite, link=link, focus=words[0] if words else "")
+    return title, body, link, speaker_avatar_url(message)
+
 
 class HeaderAvatar(QWidget):
     """Header identity: the logged-in account (round avatar or initial + status badge at the
@@ -1149,6 +1184,15 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.bark_ttl_spin.setSuffix(" s")
         self.bark_ttl_spin.setSpecialValueText(tr("settings.bark_ttl_never"))
         self.bark_ttl_spin.setValue(bark_ttl_of(self.config))
+        # Virtual notification: follows every field below as it is edited, never sends anything.
+        self.bark_preview = BarkPreview(self.bark_preview_config, self.bark_preview_alert, self.theme)
+        for field in (self.bark_group_input, self.bark_sound_input, self.bark_icon_input, self.bark_title_input,
+                      self.strong_input, self.noise_input):
+            field.textChanged.connect(self.bark_preview.refresh)
+        for combo in (self.bark_level_combo, self.icon_combo):
+            combo.currentIndexChanged.connect(self.bark_preview.refresh)
+        self.bark_ttl_spin.valueChanged.connect(self.bark_preview.refresh)
+        self.bark_enable_check.toggled.connect(self.bark_preview.refresh)
 
         self.row_labels = {}
         for key, field in (("token", self.token_input), ("language", self.language_combo),
@@ -1163,6 +1207,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                            ("bark_key", self.bark_key_input), ("bark_group", self.bark_group_input),
                            ("bark_ttl", self.bark_ttl_spin), ("bark_sound", self.bark_sound_input),
                            ("bark_icon", self.bark_icon_input), ("bark_title", self.bark_title_input),
+                           ("bark_preview", self.bark_preview),
                            ("theme", self.theme_check), ("accent", self.accent_combo),
                            ("icon", self.icon_combo), ("bg", bg_row), ("overlay", overlay_row),
                            ("auto_hide", self.auto_hide_check),
@@ -1336,6 +1381,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.bark_sound_input.setPlaceholderText(tr("settings.bark_sound_ph"))
         self.bark_icon_input.setPlaceholderText(tr("settings.bark_icon_ph"))
         self.bark_ttl_spin.setSpecialValueText(tr("settings.bark_ttl_never"))
+        self.bark_preview.retranslate()
         for mute_btn, reset_btn, tip in ((self.watch_mute_all_btn, self.watch_reset_btn, "settings.watch_reset_tip"),
                                          (self.fav_mute_all_btn, self.fav_reset_btn, "settings.fav_reset_tip")):
             mute_btn.setText(tr("settings.rows_mute_all"))
@@ -1381,6 +1427,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.theme = theme
         p = pal(theme)
         self.setStyleSheet(dialog_qss(theme))
+        self.bark_preview.set_theme(theme)
         self.close_button.set_theme(theme)
         self.save_btn.setStyleSheet(capsule_button_qss(theme, primary=True))
         for btn in [self.cancel_btn] + self.bg_buttons:
@@ -1608,6 +1655,29 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         """(guild, members, channel) line edits of the visible rows."""
         return [(g, m, c) for (_w, g, m, c) in self.watch_rows[:self.watch_count_spin.value()]]
 
+    def bark_settings(self) -> dict:
+        """The Bark fields as typed, except the device key."""
+        return {
+            "bark_enabled": self.bark_enable_check.isChecked(),
+            "bark_level": self.bark_level_combo.currentData(),
+            "bark_server_url": self.bark_server_input.text().strip() or BARK_DEFAULTS["bark_server_url"],
+            "bark_group": self.bark_group_input.text().strip() or BARK_DEFAULTS["bark_group"],
+            "bark_ttl": self.bark_ttl_spin.value(),
+            "bark_sound": self.bark_sound_input.text().strip() or BARK_DEFAULTS["bark_sound"],
+            "bark_icon": self.bark_icon_input.text().strip(),
+            "bark_title": self.bark_title_input.text().strip(),
+        }
+
+    def bark_preview_config(self) -> dict:
+        return dict(self.bark_settings(), app_icon=self.icon_combo.currentData())
+
+    def bark_preview_alert(self, message, cfg, names, favorite):
+        """bark_alert() under the keyword rules typed right now; None if it would not be pushed."""
+        rules = KeywordRules(self.strong_input.text().strip(), self.noise_input.text().strip())
+        if not bark_wanted(message, rules.classify(message), favorite):
+            return None
+        return bark_alert(message, names, rules, cfg["bark_title"], favorite)
+
     def get_settings(self) -> dict:
         return {
             "token": self.token_input.text().strip(),
@@ -1623,15 +1693,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             "active_end": self.active_end_edit.time().toString("HH:mm"),
             "quiet_hide_toast": self.quiet_hide_toast_check.isChecked(),
             "toast_duration": self.toast_duration_minutes(),
-            "bark_enabled": self.bark_enable_check.isChecked(),
-            "bark_level": self.bark_level_combo.currentData(),
-            "bark_server_url": self.bark_server_input.text().strip() or BARK_DEFAULTS["bark_server_url"],
+            **self.bark_settings(),
             "bark_device_key": self.bark_key_input.text().strip(),
-            "bark_group": self.bark_group_input.text().strip() or BARK_DEFAULTS["bark_group"],
-            "bark_ttl": self.bark_ttl_spin.value(),
-            "bark_sound": self.bark_sound_input.text().strip() or BARK_DEFAULTS["bark_sound"],
-            "bark_icon": self.bark_icon_input.text().strip(),
-            "bark_title": self.bark_title_input.text().strip(),
             "strong_keywords": self.strong_input.text().strip(),
             "noise_keywords": self.noise_input.text().strip(),
             "watch_slots": self.watch_count_spin.value(),
@@ -4553,10 +4616,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
     @staticmethod
     def _et_time(message):
-        try:
-            return datetime.fromisoformat(str(message.get("timestamp")).replace("Z", "+00:00")).astimezone(NY_TZ).strftime("%m-%d %H:%M:%S")
-        except Exception:
-            return datetime.now(NY_TZ).strftime("%m-%d %H:%M:%S")
+        return message_et_time(message)
 
     TOAST_GAP = 8              # px between stacked pop-ups
     MAX_ORDINARY_TOASTS = 3
@@ -4584,20 +4644,17 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._toasted_ids.add(message_id)
         parsed = custom_message_toast(dict(message, _accent=""), self.names)   # "" -> theme accent
         parsed["closed"] = is_close_signal(message)
-        self.bark_push(message, parsed, favorite=True)   # first: only queues, so the phone is not behind the pop-up
+        self.bark_push(message, favorite=True)   # first: only queues, so the phone is not behind the pop-up
         self.show_toast_popup(parsed, self._et_time(message), persistent=True)
         return True
 
-    BARK_STATUS = {"entry": "ENTRY", "trim": "TRIM"}
-
     def bark_signal(self, message: dict, rule=None):
-        """Bark for a monitored message outside Favorites: only a trade signal (entry / trim /
-        stop-out) or a strong-keyword hit; ordinary chat and noise stay on the desktop."""
+        """Bark for a monitored message outside Favorites, if bark_wanted()."""
         rule = self.keyword_rules().classify(message) if rule is None else rule
-        if rule != "noise" and (rule == "strong" or is_trade_signal(message)):
+        if bark_wanted(message, rule, favorite=False):
             self.bark_push(message)
 
-    def bark_push(self, message: dict, parsed: dict = None, favorite: bool = False):
+    def bark_push(self, message: dict, favorite: bool = False):
         """Hand an alert to Bark, once per message id (returns at once; a worker thread sends).
         Not muted by quiet hours: those only silence the desktop pop-ups and sounds."""
         try:
@@ -4605,19 +4662,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             if not self.config.get("bark_enabled") or (message_id and message_id in self._barked_ids):
                 return None
             self._barked_ids.add(message_id)
-            parsed = parsed or custom_message_toast(message, self.names)
-            # Embed text included: bot alerts often have no plain content at all.
-            text = resolve_mentions(message_text(message), self.names, message) or parsed.get("content", "")
-            status = close_label(message) or self.BARK_STATUS.get(classify_message(message), "")
-            words = strong_hits(self.keyword_rules(), message)
-            # What set it off: the signal, else the keywords, else just a new Favorite message.
-            trigger = status or (tr("bark.keyword", words=", ".join(words)) if words else tr("bark.new_message"))
-            link = web_message_link(message)
-            title, body = bark_compose(parsed.get("channel_name", ""), parsed.get("author_name", ""), text,
-                                       extract_contract(text), status, self._et_time(message),
-                                       self.config.get("bark_title", ""), trigger=trigger, favorite=favorite,
-                                       link=link, focus=words[0] if words else "")
-            return self.bark.push(title, body, link, speaker_avatar_url(message))
+            return self.bark.push(*bark_alert(message, self.names, self.keyword_rules(),
+                                              self.config.get("bark_title", ""), favorite))
         except Exception as e:
             print(f"[DiscordChannelMonitor] Bark push skipped: {e}", file=sys.stderr)
             return None

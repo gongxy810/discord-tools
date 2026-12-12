@@ -93,7 +93,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 #### 📱 Bark phone push
 - Settings → **Bark push**: turn it on, pick a level (**Time sensitive** by default, **Active**, **Critical** or **Passive**), and enter your **Bark key**. **Bark server** defaults to `https://api.day.app` or can point at your self-hosted server; the key field also accepts a full push URL.
 - Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires), **Bark sound** (default `glass`), **Bark icon** (the speaker's avatar unless you set one) and **Bark title**.
-- Step-by-step guide: [Bark phone push setup](#bark-phone-push-setup).
+- Step-by-step guide: [Bark phone push setup](#bark-phone-push-setup). A live **Bark preview** in Settings shows the result without sending anything.
 - Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. Ordinary chat, noise-keyword messages and loaded history are never pushed.
 - **Quiet hours do not mute Bark**: desktop pop-ups stay hidden, but alerts still reach your phone. Use iOS Focus / Do Not Disturb or the Bark switch to silence them.
 - Tapping the notification opens the message in Discord.
@@ -230,6 +230,18 @@ Settings are stored only in `~/.dennis_tape_monitor_config.json` on your PC:
 }
 ```
 
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `bark_enabled` | `false` | Turns push on or off |
+| `bark_device_key` | empty | Your Device Key, or a full push URL |
+| `bark_server_url` | `https://api.day.app` | Bark server |
+| `bark_group` | `discord` | Group in Notification Center and the Bark app |
+| `bark_level` | `timeSensitive` | Also `active`, `critical` or `passive` |
+| `bark_ttl` | `600` | Seconds the Bark app keeps the message; 0 = never expires |
+| `bark_sound` | `glass` | Bark ringtone name |
+| `bark_icon` | empty | Your own icon link; empty = the speaker's avatar |
+| `bark_title` | empty | Your own title; empty = the formats in section 4 |
+
 To keep the key out of the file, leave **Bark key** empty and set the environment variable `BARK_DEVICE_KEY` instead (`BARK_SERVER` for the server).
 
 ### 3. What gets pushed
@@ -293,7 +305,19 @@ Your phone downloads the picture from `cdn.discordapp.com` (avatars) or `raw.git
 
 **Sound (`bark_sound`)**: the default is `glass`. To change it, open the sound list in the Bark app to hear the built-in tones, then type the exact name into **Bark sound**, without `.caf`. Examples: `alarm`, `bell`, `chime`, `minuet`, `horn`, `silence`. An empty field goes back to `glass`.
 
-### 6. Troubleshooting
+### 6. Preview it in Settings
+
+<img src="assets/screenshots/ui_bark_preview_dark_en.webp" alt="Bark preview: Favorite entry, member trim, strong keyword and bot card" width="860">
+
+**Bark preview**, below the Bark fields in Settings, shows what a push will look like. It works without a device key and while Bark push is off.
+
+1. Pick an example from the list: Favorite new message or `ENTRY`; member `ENTRY`, `TRIM`, `STOP OUT` or strong keyword; a bot / embed card; or a message without avatar data.
+2. Edit any Bark field, the app icon or the strong / noise keywords. The preview updates as you type, before you save.
+3. Below the card you can check the group, sound, level, expiry, where the icon comes from, and the link a tap opens. If your keyword rules would block the example, the preview says it would not be pushed.
+
+The preview is drawn on your PC with made-up messages. It sends and downloads nothing, so avatars appear as an initial and a custom icon as a ★. It shows the sound's name but doesn't play it, and can't tell whether the name or the icon link actually works.
+
+### 7. Troubleshooting
 - Failed pushes are written to `~/.local/state/dennis-tape-monitor/bark.log` (on Windows, `~` is `%USERPROFILE%`). The key is masked automatically. The file only appears after the first failure.
 - `no valid device key`: the key is empty or contains invalid characters. Copy it again.
 - `HTTP 400`: usually a wrong or expired key. Compare it with the one in the Bark app.

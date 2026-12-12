@@ -92,7 +92,7 @@
 #### 📱 Bark 手机推送
 - 设置 → **Bark 推送**：打开开关，选择通知级别（默认 **时效性**，另有 **普通**、**重要警告**、**静默**），填写 **Bark Key**。**Bark 服务器** 默认 `https://api.day.app`，也可以填自建地址；Key 一栏也可以直接粘贴完整推送 URL。
 - 可选项：**Bark 分组**（默认 `discord`）、**Bark 保留时长**（默认 600 秒，即 Bark App 保留这条存档消息的时间，0 = 不过期）、**Bark 铃声**（默认 `glass`）、**Bark 图标**（留空则显示发言人头像）、**Bark 标题**。
-- 详细步骤见 [Bark 手机实时推送配置教程](#bark-手机实时推送配置教程)。
+- 详细步骤见 [Bark 手机实时推送配置教程](#bark-手机实时推送配置教程)。设置中的 **Bark 预览** 可实时查看效果，不会发送推送。
 - 每条消息只推一次：⭐ 收藏频道的所有新消息，以及其他监控频道 / 成员中的交易信号（开仓 / 减仓 / 止损）和**强提醒关键词**命中。普通聊天、噪音关键词消息和加载的历史消息不会推送。
 - **休眠时段不影响 Bark**：桌面悬浮窗继续静音，手机仍会收到提醒；不想被打扰时可使用 iOS 专注 / 勿扰模式，或关闭 Bark 开关。
 - 点击手机通知可直接打开对应的 Discord 消息。
@@ -229,6 +229,18 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 }
 ```
 
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `bark_enabled` | `false` | 推送总开关 |
+| `bark_device_key` | 空 | 你的 Device Key，或完整推送 URL |
+| `bark_server_url` | `https://api.day.app` | Bark 服务器 |
+| `bark_group` | `discord` | 通知中心和 Bark App 中的分组 |
+| `bark_level` | `timeSensitive` | 另有 `active`、`critical`、`passive` |
+| `bark_ttl` | `600` | Bark App 保留消息的秒数，0 = 不过期 |
+| `bark_sound` | `glass` | Bark 铃声名 |
+| `bark_icon` | 空 | 自定义图标直链；留空 = 发言人头像 |
+| `bark_title` | 空 | 自定义标题；留空 = 第 4 节的默认格式 |
+
 不想把 Key 写进文件时，可将 **Bark Key** 留空，改用环境变量 `BARK_DEVICE_KEY`（服务器对应 `BARK_SERVER`）。
 
 ### 3. 触发规则
@@ -292,7 +304,19 @@ https://discord.com/channels/...
 
 **提示音（`bark_sound`）**：默认 `glass`。想更换时，在 Bark App 的「铃声」列表中试听内置提示音，把准确名称填入 **Bark 铃声**，不带 `.caf`。例如 `alarm`、`bell`、`chime`、`minuet`、`horn`、`silence`。留空则恢复为 `glass`。
 
-### 6. 排错
+### 6. 在设置中预览效果
+
+<img src="assets/screenshots/ui_bark_preview_dark_zh.webp" alt="Bark 预览：收藏频道开仓、发言人减仓、强信号关键词、机器人卡片" width="860">
+
+设置中 Bark 各项下方的 **Bark 预览** 会模拟手机上的通知效果，不需要填写 Device Key，推送关闭时也能使用。
+
+1. 在下拉列表中选择示例：收藏频道的新消息或 `ENTRY`；发言人的 `ENTRY`、`TRIM`、`STOP OUT` 或强信号关键词；机器人 / Embed 卡片；没有头像数据的消息。
+2. 修改任意 Bark 选项、应用图标或强信号 / 降噪关键词，预览会立即更新，无需先保存。
+3. 卡片下方显示分组、铃声、通知级别、过期时间、图标来源和点击后打开的链接。如果当前关键词规则会拦下该示例，预览会提示这条消息不会推送。
+
+预览完全在本机绘制，使用虚构消息，不发送也不下载任何内容，因此头像以首字母代替，自定义图标以 ★ 代替。预览只显示铃声名称、不会播放，也无法判断铃声名或图标链接是否有效。
+
+### 7. 排错
 - 推送失败会写入 `~/.local/state/dennis-tape-monitor/bark.log`（Windows 上 `~` 即 `%USERPROFILE%`），Key 已自动脱敏。首次失败后才会生成该文件。
 - `no valid device key`：Key 为空或含有无效字符，请重新复制。
 - `HTTP 400`：通常是 Key 错误或已失效，请与 Bark App 中的 Key 核对。
