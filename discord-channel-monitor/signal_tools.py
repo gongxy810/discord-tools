@@ -79,6 +79,11 @@ def message_link(message: dict) -> str:
     return f"discord://discord.com/channels/{guild}/{channel}/{message_id}"
 
 
+def web_message_link(message: dict) -> str:
+    """The same link as https://discord.com/... (opens the Discord app on phones)."""
+    return message_link(message).replace("discord://", "https://", 1)
+
+
 # ---------------------------------------------------------------- keyword rules
 DEFAULT_STRONG_KEYWORDS = "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC"
 DEFAULT_NOISE_KEYWORDS = "good morning|gm|recap"
