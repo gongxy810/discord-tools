@@ -174,24 +174,23 @@ def compose(where: str, author: str, content: str, contract: str = "", status: s
     return _clip(title, TITLE_MAX), "\n".join(p for p in (head, text, link) if p) or "-"
 
 
+def build_payload(cfg: dict, title: str, body: str, link: str = "", avatar: str = "") -> dict:
+    """The push content without the device key (also what the Settings preview shows)."""
+    payload = {"title": title, "body": body, "level": level_of(cfg), "sound": sound_of(cfg),
+               "group": str(cfg.get("bark_group") or "").strip() or DEFAULT_GROUP}
+    for key, value in (("ttl", ttl_of(cfg)), ("icon", icon_of(cfg, avatar)), ("url", link)):
+        if value:
+            payload[key] = value
+    return payload
+
+
 def build_request(cfg: dict, title: str, body: str, link: str = "", avatar: str = "") -> tuple:
     """(url, json_payload) for Bark's POST /push, or (None, None) without a usable key.
     The device key travels in the JSON body, so it never shows up in a URL."""
     server, key = resolve_target(cfg)
     if not key:
         return None, None
-    payload = {"device_key": key, "title": title, "body": body, "level": level_of(cfg),
-               "group": str(cfg.get("bark_group") or "").strip() or DEFAULT_GROUP}
-    payload["sound"] = sound_of(cfg)
-    ttl = ttl_of(cfg)
-    if ttl:
-        payload["ttl"] = ttl
-    icon = icon_of(cfg, avatar)
-    if icon:
-        payload["icon"] = icon
-    if link:
-        payload["url"] = link
-    return f"{server}/push", payload
+    return f"{server}/push", dict(build_payload(cfg, title, body, link, avatar), device_key=key)
 
 
 class BarkNotifier:
