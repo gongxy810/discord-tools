@@ -54,21 +54,24 @@ def _author_keys(message: dict) -> set:
     return keys
 
 
+_compiled = ("", ())        # (repr of the config value, parsed form); replaced as one tuple
+
+
+def compiled_watches(watches) -> tuple:
+    """((guild_id, channel ids, members), ...) of the active watches, parsed once per config."""
+    global _compiled
+    key, parsed = _compiled
+    current = repr(watches)
+    if key != current:
+        parsed = tuple((w["guild_id"], frozenset(_split(w["channel_id"])), tuple(_split(w["members"])))
+                       for w in active_watches(watches))
+        _compiled = (current, parsed)
+    return parsed
+
+
 def match_watch(message: dict, watches) -> int:
     """Index (in active_watches order) of the first watch the message matches, else -1."""
-    guild_id = str(message.get("guild_id") or "").strip()
-    channel_id = str(message.get("channel_id") or "").strip()
-    authors = _author_keys(message)
-    for index, watch in enumerate(active_watches(watches)):
-        if guild_id != watch["guild_id"]:
-            continue
-        channels = _split(watch["channel_id"])
-        if channels and channel_id not in channels:
-            continue
-        members = {m.lower() for m in _split(watch["members"])}
-        if authors & members:
-            return index
-    return -1
+    return match_details(message, watches)[0]
 
 
 def author_display(message: dict) -> str:
@@ -99,13 +102,10 @@ def match_details(message: dict, watches):
     guild_id = str(message.get("guild_id") or "").strip()
     channel_id = str(message.get("channel_id") or "").strip()
     authors = _author_keys(message)
-    for index, watch in enumerate(active_watches(watches)):
-        if guild_id != watch["guild_id"]:
+    for index, (guild, channels, members) in enumerate(compiled_watches(watches)):
+        if guild_id != guild or (channels and channel_id not in channels):
             continue
-        channels = _split(watch["channel_id"])
-        if channels and channel_id not in channels:
-            continue
-        for token in _split(watch["members"]):
+        for token in members:
             if token.lower() in authors:
                 return index, token
     return -1, ""
@@ -122,5 +122,5 @@ def color_for_message(message: dict, watches) -> str:
     slot, token = match_details(message, watches)
     if slot < 0:
         return ""
-    members = [m.lower() for m in _split(active_watches(watches)[slot]["members"])]
+    members = [m.lower() for m in compiled_watches(watches)[slot][2]]
     return member_color(slot, members.index(token.lower()))
