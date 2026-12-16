@@ -418,7 +418,16 @@ class FilterPopup(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.setObjectName("FilterPopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.theme = "dark"
         self.closed_at = 0.0
+
+    def paintEvent(self, event):
+        """Same glass as the panel and Settings: rounded, theme tinted, hairline edge."""
+        painter = QPainter(self)
+        paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), GLASS_RADIUS * 0.8,
+                    self.theme, blurred=False)
+        painter.end()
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -430,15 +439,25 @@ class HeaderAvatar(QWidget):
     """Header identity: the logged-in account (round avatar or initial + status badge at the
     bottom-right) when connected, otherwise the app icon (the separate status dot shows state)."""
     SIZE = 28
+    MIN_SIDE, MAX_SIDE = 24, 40          # px; follows A- / A+ within these bounds
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(self.SIZE + 2, self.SIZE + 2)
+        self.side = self.SIZE
+        self.rescale()
         self.connected = False
         self.avatar = None
         self.initial = ""
         self.badge_color = QColor(LIVE_GREEN)
         self.app_pixmap = app_icon_pixmap(64)
+
+    def rescale(self):
+        """Follow the A- / A+ text scale (clamped so the header never breaks)."""
+        side = max(self.MIN_SIDE, min(self.MAX_SIDE, round(self.SIZE * font_scale.scale())))
+        if side != getattr(self, "_applied", None):
+            self._applied = self.side = side
+            self.setFixedSize(side + 2, side + 2)
+            self.update()
 
     @property
     def shows_account(self) -> bool:
@@ -459,7 +478,7 @@ class HeaderAvatar(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        s = self.SIZE
+        s = self.side
         rect = QRectF(1, 1, s, s)
         if not self.connected:
             icon = QRectF(3, 3, s - 4, s - 4)
@@ -476,7 +495,7 @@ class HeaderAvatar(QWidget):
             painter.fillPath(path, QColor(accent_colors()[0]))
             painter.setPen(QColor("#FFFFFF"))
             f = painter.font()
-            f.setPixelSize(13)
+            f.setPixelSize(max(10, round(s * 0.46)))
             f.setBold(True)
             painter.setFont(f)
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.initial)
@@ -486,7 +505,7 @@ class HeaderAvatar(QWidget):
         painter.setPen(QPen(QColor(255, 255, 255, 110), 1.0))
         painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
         # Discord-style presence badge at the bottom-right, with a cut-out ring
-        r = 4.5
+        r = 4.5 * s / self.SIZE
         c = QPointF(1 + s - r, 1 + s - r)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -3775,6 +3794,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             row_f.addWidget(lbl)
             row_f.addWidget(combo, 1)
+        self._filter_apply_timer = QTimer(self)
+        self._filter_apply_timer.setSingleShot(True)
+        self._filter_apply_timer.setInterval(30)
+        self._filter_apply_timer.timeout.connect(self.apply_source_filter)
         self.member_filter_combo.currentIndexChanged.connect(self._filter_combo_changed)
         self.server_filter_combo.currentIndexChanged.connect(self._filter_combo_changed)
         filters_box.addLayout(row_f)
@@ -3789,14 +3812,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(150)
-        self._search_timer.timeout.connect(self.apply_source_filter)
+        self._search_timer.timeout.connect(self.schedule_source_filter)
         self.search_input.textChanged.connect(self._search_timer.start)
         self.signals_only_btn = QPushButton(tr("filter.signals_only"))
         self.signals_only_btn.setCheckable(True)
         self.signals_only_btn.setFixedHeight(28)
         self.signals_only_btn.setToolTip(tr("filter.signals_only_tip"))
         self.signals_only_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.signals_only_btn.toggled.connect(self.apply_source_filter)
+        self.signals_only_btn.toggled.connect(self.schedule_source_filter)
         row_q.addWidget(self.search_input, 1)
         row_q.addWidget(self.signals_only_btn)
         filters_box.addLayout(row_q)
@@ -3810,11 +3833,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.filter_reset_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.filter_reset_btn.clicked.connect(self.reset_filters)
         popup_layout = QVBoxLayout(self.filter_popup)
-        popup_layout.setContentsMargins(8, 8, 8, 8)
+        popup_layout.setContentsMargins(10, 10, 10, 10)
         popup_layout.setSpacing(6)
         popup_layout.addWidget(self.filter_pill)
         popup_layout.addWidget(self.filter_reset_btn, 0, Qt.AlignmentFlag.AlignRight)
-        self.filter_popup.setFixedWidth(340)
         self.filter_popup.closed.connect(lambda: self.filter_btn.setChecked(False))
         self.filter_btn.setCheckable(True)
         self.update_filter_buttons_style()
@@ -4178,8 +4200,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.server_filter = self.server_filter_combo.currentData() or "ALL"
         self.config["member_filter"] = self.member_filter
         self.config["server_filter"] = self.server_filter
-        save_config(self.config)
-        self.apply_source_filter()
+        self.save_config_soon()            # no file write on the click path
+        self.schedule_source_filter()
 
     def update_filter_buttons_style(self):
         qss = combo_qss(self.theme) + f" QComboBox, QComboBox QAbstractItemView {{ font-size: {sp(11)}px; }}"
@@ -4190,6 +4212,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         for combo in (getattr(self, "member_filter_combo", None), getattr(self, "server_filter_combo", None)):
             if combo is not None:
                 combo.setStyleSheet(qss)
+                style_combo_popup(combo, self.theme)
+                combo.setStyleSheet(qss)
         for lbl in getattr(self, "filter_labels", []):
             lbl.setStyleSheet(f"color: {pal(self.theme)['muted']}; font-family: {UI_FONT_CSS};"
                               f" font-size: {sp(11)}px; background: transparent;")
@@ -4197,12 +4221,20 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             p, a = pal(self.theme), accent_colors()[0]
             self.search_input.setStyleSheet(
                 f"QLineEdit {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['control_border']};"
-                f" border-radius: 8px; padding: 2px 8px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}")
+                f" border-radius: 12px; padding: 2px 10px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}"
+                f" QLineEdit:focus {{ border: 1px solid {a}; }}")
             self.signals_only_btn.setStyleSheet(
                 f"QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};"
-                f" border-radius: 8px; padding: 2px 10px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}"
+                f" border-radius: 12px; padding: 2px 12px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}"
                 f" QPushButton:hover {{ background: {p['control_hover']}; }}"
                 f" QPushButton:checked {{ background: {a}; color: #FFFFFF; border-color: {a}; font-weight: 600; }}")
+            self.filter_reset_btn.setFixedHeight(max(28, sp(28)))
+            self.filter_reset_btn.setStyleSheet(
+                f"QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};"
+                f" border-radius: 12px; padding: 2px 14px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}"
+                f" QPushButton:hover {{ background: {p['control_hover']}; }}"
+                f" QPushButton:pressed {{ background: {a}; color: #FFFFFF; border-color: {a}; }}"
+                f" QPushButton:disabled {{ color: {p['muted']}; }}")
 
     @staticmethod
     def card_matches_filters(widget, member_filter: str, server_filter: str) -> bool:
@@ -4250,6 +4282,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.search_input.clear()
         self.signals_only_btn.setChecked(False)
         self._filter_combo_changed()
+        self.apply_source_filter()
 
     def toggle_filter_popup(self, *_):
         if self.filter_popup.isVisible():
@@ -4259,26 +4292,38 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.filter_btn.setChecked(False)
             return
         p = pal(self.theme)
-        self.filter_popup.setStyleSheet(
-            f"FilterPopup {{ background: {p['popup']}; border: 1px solid {p['control_border']}; border-radius: 12px; }}")
-        self.filter_reset_btn.setStyleSheet(
-            f"QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};"
-            f" border-radius: 8px; padding: 3px 12px; font-size: {sp(11)}px; }}"
-            f" QPushButton:hover {{ background: {p['control_hover']}; }} QPushButton:disabled {{ color: {p['muted']}; }}")
+        self.filter_popup.theme = self.theme
+        self.update_filter_buttons_style()
+        self.filter_popup.setFixedWidth(max(340, sp(340)))
         self.filter_popup.adjustSize()
         anchor = self.filter_btn.mapToGlobal(QPoint(self.filter_btn.width(), self.filter_btn.height() + 4))
         self.filter_popup.move(anchor.x() - self.filter_popup.width(), anchor.y())
         self.filter_popup.show()
         self.filter_btn.setChecked(True)
 
-    def apply_source_filter(self):
+    def schedule_source_filter(self, *_):
+        """Rapid clicks / keystrokes collapse into one pass: badge now, list a moment later."""
         self.update_filter_state()
-        for i in range(self.signals_layout.count()):
-            item = self.signals_layout.itemAt(i)
-            w = item.widget() if item else None
-            if not w or not getattr(w, "source", None):
-                continue
-            w.setVisible(self.card_visible(w))
+        self._filter_apply_timer.start()
+
+    def apply_source_filter(self):
+        """One pass over the cards: only cards whose visibility changes are touched, and the
+        window repaints/lays out once at the end."""
+        self._filter_apply_timer.stop()
+        self.update_filter_state()
+        query = self.search_input.text().strip().lower()
+        self.setUpdatesEnabled(False)
+        try:
+            for i in range(self.signals_layout.count()):
+                item = self.signals_layout.itemAt(i)
+                w = item.widget() if item else None
+                if not w or not getattr(w, "source", None):
+                    continue
+                visible = self.card_visible(w)
+                if w.isVisibleTo(self.signals_container) != visible:
+                    w.setVisible(visible)
+        finally:
+            self.setUpdatesEnabled(True)
 
     def sound_enabled(self) -> bool:
         return sound_settings(self.config)["sound_enabled"]
@@ -4626,6 +4671,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.save_config_soon()
         bar = self.scroll.verticalScrollBar()
         position = bar.value() / bar.maximum() if bar.maximum() else 0
+        self.header_icon.rescale()
         self.update_filter_buttons_style()
         self.favorites_section.rescale()
         self.restyle_cards_in_chunks()
