@@ -111,8 +111,21 @@ def strip_jump_links(text: str) -> str:
 # Words added in keyword set 2 (with the common misspellings). Matching is whole-word and
 # case-insensitive, so "out" never fires inside "about" / "outlook" / "without".
 KEYWORDS_V2 = ["ema", "support", "suport", "flip", "resistance", "resistence", "reject", "out"]
-DEFAULT_STRONG_KEYWORDS = "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|" + "|".join(KEYWORDS_V2)
-KEYWORDS_VERSION = 2
+# Keyword set 3: direction words (plural allowed) and tickers. A leading "$" is fine ($SPY) since
+# only letters/digits/underscore count as word characters, but "must", "recall", "output",
+# "along", "shortly" never match.
+KEYWORDS_V3 = ["calls?", "puts?", "longs?", "shorts?", "iwm", "spy", "qqq", "tsla", "nvda", "amzn", "aapl", "mu"]
+DEFAULT_STRONG_KEYWORDS = "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|" + "|".join(KEYWORDS_V2 + KEYWORDS_V3)
+KEYWORDS_VERSION = 3
+KEYWORD_SETS = {2: KEYWORDS_V2, 3: KEYWORDS_V3}
+
+
+def migrate_keywords(current: str, from_version: int) -> str:
+    """Add every keyword set newer than the config's `keywords_version`."""
+    for version in sorted(KEYWORD_SETS):
+        if version > from_version:
+            current = merge_new_keywords(current, KEYWORD_SETS[version])
+    return current
 
 
 def merge_new_keywords(current: str, additions=KEYWORDS_V2) -> str:
@@ -122,7 +135,7 @@ def merge_new_keywords(current: str, additions=KEYWORDS_V2) -> str:
     if not current:
         return ""
     have = {w.strip().lower() for w in current.split("|")}
-    extra = [w for w in additions if w.lower() not in have]
+    extra = [w for w in additions if w.lower() not in have and w.lower().rstrip("?") not in have]
     return current + ("|" + "|".join(extra) if extra else "")
 DEFAULT_NOISE_KEYWORDS = "good morning|gm|recap"
 

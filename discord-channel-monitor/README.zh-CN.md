@@ -139,7 +139,7 @@
   - 列表正文会隐藏 Discord 消息链接，其他链接照常显示。
 - **平仓状态闭环**：收藏频道发出 `STOP OUT` / `ALL OUT` / `STC` 时，该频道的常驻弹窗变为灰色并显示 **已平仓 · 30 秒后收起**，倒计时结束自动关闭，避免盘中误以为还在持仓。
 - **关键词规则**（设置里填写，用 `|` 分隔，支持正则，整词匹配，不区分大小写）：
-  - **强信号关键词**（默认 `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out`）：卡片和弹窗加高亮边框。
+  - **强信号关键词**（默认 `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out|calls?|puts?|longs?|shorts?|iwm|spy|qqq|tsla|nvda|amzn|aapl|mu`）：卡片和弹窗加高亮边框。
   - **降噪关键词**（默认 `good morning|gm|recap`）：只显示为普通卡片，不弹窗（收藏频道也不弹常驻高亮窗）。同时命中时以降噪为准。正则写错时输入框变红，并暂按普通文字匹配。
 - **顶部快速筛选**：在主面板顶部输入 ticker 或关键词（如 `SPX`、`QQQ`）即可实时过滤卡片；点 **只看信号** 只显示开仓、减仓、止损/平仓等交易信号（以及命中强信号关键词的消息）。可与成员、服务器下拉框同时使用。
 - **断线提示与漏单补拉**：Discord Gateway 断开或重连时，标题下方显示醒目的橙色提示，托盘图标出现彩色小点，并弹出一次托盘通知。重连后程序照常补拉近期历史；断线期间每个收藏频道最多 3 条最新消息计为未读，最新的一条弹出常驻弹窗。所有消息按消息 ID 只处理一次。
@@ -260,7 +260,7 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 
 断线重连后，每个收藏频道错过的最新一条消息仍可能会推送。
 
-**推送太多？** 在设置中修改 **强信号关键词**（默认 `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out`），删掉 `SL`、`TP`、`STOP` 这类过短或常见的词；或把不关心的词加入 **降噪关键词**。这两个列表同时影响桌面悬浮窗的高亮。开仓 / 减仓 / 止损信号是单独识别的，不含强信号关键词也会推送。
+**推送太多？** 在设置中修改 **强信号关键词**（默认 `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out|calls?|puts?|longs?|shorts?|iwm|spy|qqq|tsla|nvda|amzn|aapl|mu`），删掉 `SL`、`TP`、`STOP` 这类过短或常见的词；或把不关心的词加入 **降噪关键词**。这两个列表同时影响桌面悬浮窗的高亮。开仓 / 减仓 / 止损信号是单独识别的，不含强信号关键词也会推送。
 
 ### 4. 推送文案格式
 
