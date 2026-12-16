@@ -42,3 +42,23 @@ chrome-profile/
 manifest.json
 discord_images_*/
 .env
+
+# Default output of `export-forum`  (forum posts + attachments)
+exported_forum/
+
+
+# Google Drive import (drive_import.py): credentials, tokens, state, previews
+credentials.json
+client_secret*.json
+token.json
+*service-account*.json
+.drive_import_state.json
+.drive_import_state.json.tmp
+_drive_preview/
+
+# Default output of `export-history` / `export-range`
+exported_history_*/
+
+
+# Any other export folder (custom --out names)
+exported_*/
