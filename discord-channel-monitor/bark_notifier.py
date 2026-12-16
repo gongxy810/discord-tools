@@ -70,9 +70,15 @@ def setup_file_log(path):
                                                        encoding="utf-8", delay=True)
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         log.addHandler(handler)
+        log.setLevel(logging.INFO)          # one line per push: sent / failed / skipped (and why)
         log.propagate = False
     except OSError:
         pass
+
+
+def log_skip(reason: str, message_id="", detail=""):
+    """One log line saying why an alert did not go to Bark (cooldown/dedup/condition/disabled)."""
+    log.info("Bark skipped (%s) msg=%s %s", reason, message_id or "-", detail)
 
 
 def mask(key: str) -> str:
@@ -207,22 +213,28 @@ class BarkNotifier:
     def push(self, title: str, body: str, link: str = "", avatar: str = ""):
         cfg = self._get_config() or {}
         if not cfg.get("bark_enabled"):
+            log_skip("bark disabled", detail=title)
             return None
         url, payload = build_request(cfg, title, body, link, avatar)
         if url is None:
-            log.warning("Bark enabled but no valid device key; push skipped")
+            log.warning("Bark enabled but no valid device key; push skipped: %s", title)
             return None
+        log.info("Bark queued: title=%r body_len=%d icon=%s", title, len(body), bool(payload.get("icon")))
         return self._pool.submit(self._send, url, payload, mask(payload["device_key"]))
 
     def _send(self, url, payload, masked) -> bool:
         try:
             response = self._session.post(url, json=payload, timeout=TIMEOUT)
+            snippet = " ".join(str(getattr(response, "text", "") or "")[:200].split())
             if response.status_code != 200:
-                log.warning("Bark push failed (HTTP %s, key %s)", response.status_code, masked)
+                log.warning("Bark push failed (HTTP %s, key %s): %s | title=%r", response.status_code, masked,
+                            snippet, payload.get("title"))
                 return False
+            log.info("Bark push sent (HTTP 200, key %s): %s | title=%r", masked, snippet, payload.get("title"))
             return True
         except Exception as e:                       # network down, timeout, DNS...
-            log.warning("Bark push error (key %s): %s", masked, type(e).__name__)
+            log.warning("Bark push error (key %s): %s: %s | title=%r", masked, type(e).__name__, e,
+                        payload.get("title"))
             return False
 
     def shutdown(self):
