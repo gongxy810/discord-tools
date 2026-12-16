@@ -34,7 +34,7 @@ from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GRE
                    app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss,
                    RADIUS as GLASS_RADIUS, INNER_RADIUS, GlassPill, glass_layers,
                    paint_glass, pal, rgba as glass_rgba, style_scroll_area, set_accent, set_icon_choice, style_combo_popup, theme_bus,
-                   apply_tooltip_theme,
+                   apply_tooltip_theme, paint_rim,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
@@ -56,6 +56,7 @@ from i18n import (LANGUAGES, SHORT_NAMES, language, language_bus, normalize_lang
 from shortcut_icons import update_shortcut_icons_async
 import font_scale
 import win_glass
+import wallpaper
 from font_scale import scale_layout, sp
 
 CONFIG_PATH = os.path.expanduser("~/.dennis_tape_monitor_config.json")
@@ -1843,8 +1844,15 @@ class GlassBackgroundCard(QFrame):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = win_glass.outer_radius(self, self.RADIUS)
         if win_glass.is_floating(self):
-            # See-through gaps. Alpha 1 is invisible but keeps the mouse (drag / resize).
-            painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
+            # One shared outer plate: the wallpaper stays visible through a sheer veil and a
+            # rim, and the pills sit inside it. (It also keeps the mouse for drag / resize.)
+            path = QPainterPath()
+            path.addRoundedRect(rect, radius, radius)
+            wallpaper.paint(painter, self, path, self.theme)
+            veil = QColor(glass_layers(self.theme)["base"])
+            veil.setAlphaF(0.16 if self.theme != "light" else 0.22)
+            painter.fillPath(path, veil)
+            paint_rim(painter, rect, radius)
             painter.end()
             return
         if not self.background.isNull():
@@ -3990,7 +3998,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
     def bring_to_front(self):
         """WindowStaysOnTopHint keeps it above normal windows; this re-raises it."""
-        QTimer.singleShot(20, lambda: (self.raise_(), self.activateWindow()) if self.isVisible() else None)
+        QTimer.singleShot(20, lambda: (self.raise_(), self.activateWindow(), self.raise_toasts()) if self.isVisible() else None)
 
     def check_market_status(self):
         """Minute tick: refresh schedule labels and day window. Never disconnects."""
@@ -4623,6 +4631,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.apply_native_glass()
+        QTimer.singleShot(0, self.raise_toasts)
         if not self._compact:
             self.apply_minimum_size()
 
@@ -4644,7 +4653,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             return
         floating = win_glass.is_floating(self)
         card = self.card.layout()
-        card.setContentsMargins(*((3, 3, 3, 3) if floating else (16, 14, 16, 12)))
+        card.setContentsMargins(*((10, 10, 10, 10) if floating else (16, 14, 16, 12)))
         card.setSpacing(9 if floating else 8)
         self.signals_layout.setSpacing(9 if floating else 8)
         self.favorites_section.cards_layout.setSpacing(9 if floating else 8)
@@ -4959,6 +4968,18 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             toast.show()
         except Exception as e:
             print(f"[DiscordChannelMonitor] Failed to show toast: {e}", file=sys.stderr)
+
+    def raise_toasts(self):
+        """Pop-ups always stay above the main panel: both are topmost, so whichever was
+        activated last wins; re-raise them without activating (they never take focus)."""
+        for toast in self.toast_stack():
+            if toast.isVisible():
+                toast.raise_()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange) and self.isActiveWindow():
+            QTimer.singleShot(0, self.raise_toasts)
 
     def clear_toasts(self):
         """Close every pop-up (tray menu)."""
