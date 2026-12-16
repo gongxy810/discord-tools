@@ -12,9 +12,11 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from i18n import tr
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import http_pool
+from i18n import tr
 
 IMAGE_DIR = Path.home() / ".local/state/dennis-tape-monitor/images"
 MAX_FILES = 300
@@ -91,9 +93,9 @@ class ImageCache:
 
     @staticmethod
     def _http_get(url):
-        import requests
-        with requests.get(url, timeout=20, stream=True) as response:
+        with http_pool.session().get(url, timeout=20, stream=True) as response:
             if response.status_code != 200:
+                http_pool.keep_alive(response)         # expired links are common
                 return None
             chunks, size = [], 0
             for chunk in response.iter_content(64 * 1024):

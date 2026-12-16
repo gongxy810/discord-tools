@@ -110,6 +110,61 @@ class TestFirstScreenFirst(WindowCase):
         self.assertEqual(apply_filter.call_count, 1)
         self.assertGreaterEqual(w.signals_layout.count(), 12)
 
+    def fill(self, w, ids):
+        w._stop_monitoring()
+        w._loading_history = False
+        w.history.save("123", [{"id": str(i), "channel_id": "123", "content": f"m{i}",
+                                "timestamp": "2026-12-10T15:00:00+00:00", "author": {"id": "5", "username": "x"}}
+                               for i in ids])
+
+    def listed(self, w):
+        widgets = [w.signals_layout.itemAt(i).widget() for i in range(w.signals_layout.count())]
+        return [c for c in widgets if isinstance(c, ui.DiscordMessageCard)]
+
+    def test_rebuild_only_creates_the_cards_it_keeps(self):
+        w = self.make_window(defer_start=False)
+        self.fill(w, range(9000, 9040))
+        w.MAX_CARDS = 10
+        made, init = [], ui.DiscordMessageCard.__init__
+        with patch.object(ui.DiscordMessageCard, "__init__",
+                          lambda card, *a, **k: (made.append(1), init(card, *a, **k))[1]):
+            w._rebuild_history()
+        self.assertEqual(len(made), 10)
+        self.assertEqual([c.message["id"] for c in self.listed(w)], [str(i) for i in range(9039, 9029, -1)])
+        self.assertIn("9000", w.seen_message_ids)          # older ones still count as known
+
+    def test_rebuild_after_the_catch_up_reuses_cards(self):
+        w = self.make_window(defer_start=False)
+        self.fill(w, (9001, 9003))
+        w._rebuild_history()
+        before = {c.message["id"]: c for c in self.listed(w)}
+        self.fill(w, (9002, 9004))                         # a gap filled + a newer message
+        with patch.object(w.names, "save") as save:
+            w._rebuild_history(reuse=True)
+        after = self.listed(w)
+        self.assertEqual([c.message["id"] for c in after], ["9004", "9003", "9002", "9001"])
+        self.assertIs(after[1], before["9003"])
+        self.assertIs(after[3], before["9001"])
+        self.assertLessEqual(save.call_count, 1)
+        w._rebuild_history()                               # new settings: everything is rebuilt
+        self.assertIsNot(self.listed(w)[1], before["9003"])
+
+    def test_downloads_share_one_session_without_credentials(self):
+        import http_pool
+        self.assertIs(http_pool.session(), http_pool.session())
+        self.assertNotIn("Authorization", http_pool.session().headers)
+
+    def test_watches_are_parsed_once_per_config(self):
+        import member_watch
+        watches = [{"guild_id": "1", "members": "alice, Bob", "channel_id": ""}]
+        message = {"guild_id": "1", "channel_id": "2", "author": {"username": "bob"}}
+        self.assertEqual(member_watch.match_watch(message, watches), 0)
+        with patch.object(member_watch, "active_watches") as parse:
+            self.assertEqual(member_watch.match_details(message, watches), (0, "Bob"))
+        parse.assert_not_called()
+        watches[0]["members"] = "alice"                    # edited in place: noticed
+        self.assertEqual(member_watch.match_watch(message, watches), -1)
+
     def test_main_defers_start(self):
         import inspect
         self.assertIn("DiscordChannelMonitorWindow(defer_start=True)", inspect.getsource(ui.main))

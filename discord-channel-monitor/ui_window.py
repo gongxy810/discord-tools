@@ -3589,7 +3589,6 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._generation = 0
         self._sync_id = 0
         self._loading_history = False
-        self._rebuilding_history = False
         self._history_ok = False
         self._monitoring_halted = False
         self._history_guard = {"reason": ""}
@@ -4921,32 +4920,15 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             if not member_hit and not group_hit:
                 return
 
-        # Messages stay until the user clears them (🧹).
-        try:
-            cleared = int(self.config.get("cleared_before_id") or 0)
-            if cleared and int(data.get('id') or 0) <= cleared:
-                return
-        except (TypeError, ValueError):
-            pass
-        msg_id = data.get('id')
-        if msg_id and msg_id in self.seen_message_ids:
+        if not self._belongs_in_list(data, member_hit):
             return
-        # Member watches show every message; keywords only narrow channel groups.
-        if not member_hit and not message_matches_keywords(data, self._keywords()):
-            return
-        if msg_id:
-            self.seen_message_ids.add(msg_id)
-
-        card_data = dict(data, _source="MEMBER" if member_hit else "CUSTOM",
-                         _accent=color_for_message(data, self.config.get("member_watches")) or "#38BDF8",
-                         _rule=rule, _signal=is_trade_signal(data))
+        card_data = self._card_data(data, member_hit, rule)
         if self.names.learn_from_message(data):
             self.names.save()
             self.reload_filter_options()
         self._request_names([data.get("guild_id")], [channel_id], role_guild_ids=self.role_guilds_needed([data]))
         card = DiscordMessageCard(card_data, parent=self.signals_container, theme=self.theme)
-        if not self._rebuilding_history:      # the rebuild filters once at the end
-            card.setVisible(self.card_visible(card))
+        card.setVisible(self.card_visible(card))
         self.signals_layout.insertWidget(0, card)
         self._trim_cards()
         if not is_history:
@@ -4956,6 +4938,30 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             if not alert_hit and rule != "noise":      # Favorite: own pop-up; noise: card only
                 self.show_toast_popup(custom_message_toast(card_data, self.names), self._et_time(data),
                                       strong=rule == "strong")
+
+    def _belongs_in_list(self, data: dict, member_hit: bool) -> bool:
+        """Not cleared, not listed yet and (channel groups) matching the keywords; marks it seen."""
+        # Messages stay until the user clears them (🧹).
+        try:
+            cleared = int(self.config.get("cleared_before_id") or 0)
+            if cleared and int(data.get('id') or 0) <= cleared:
+                return False
+        except (TypeError, ValueError):
+            pass
+        msg_id = data.get('id')
+        if msg_id and msg_id in self.seen_message_ids:
+            return False
+        # Member watches show every message; keywords only narrow channel groups.
+        if not member_hit and not message_matches_keywords(data, self._keywords()):
+            return False
+        if msg_id:
+            self.seen_message_ids.add(msg_id)
+        return True
+
+    def _card_data(self, data: dict, member_hit: bool, rule: str) -> dict:
+        return dict(data, _source="MEMBER" if member_hit else "CUSTOM",
+                    _accent=color_for_message(data, self.config.get("member_watches")) or "#38BDF8",
+                    _rule=rule, _signal=is_trade_signal(data))
 
     def _trim_cards(self):
         """Keep the list at MAX_CARDS: the oldest cards leave the list (still in history)."""
@@ -5162,37 +5168,81 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._loading_history = False
         self._history_ok = False
 
-    def _rebuild_history(self):
+    def _stored_messages(self) -> list:
+        """[(message, member_hit, group_hit)] of every monitored channel on disk, oldest first."""
+        groups, alerts = set(self.get_channel_group_ids()), set(self.get_alert_channel_ids())
+        watches = self.config.get("member_watches")
+        has_watches = bool(active_watches(watches))
+        found = []
+        for channel_id in self.history.channels():
+            if channel_id in groups or channel_id in alerts:
+                for m in self.history.recent(channel_id, self.KEEP_MESSAGES):
+                    found.append((m, match_watch(m, watches) >= 0, channel_id in groups))
+            elif has_watches:
+                found.extend((m, True, False) for m in self.history.recent(channel_id, self.KEEP_MESSAGES * 4)
+                             if match_watch(m, watches) >= 0)
+        found.sort(key=lambda row: int(row[0].get("id", 0)))
+        return found
+
+    def _rebuild_history(self, reuse=False):
+        """Message list + Favorites from the stored history. Only the newest MAX_CARDS messages
+        get a card (building the rest just to drop them froze the window for seconds).
+        `reuse`: same settings as the last build, so existing cards stay and only new ones are made."""
         self.seen_message_ids.clear()
         self.signals_container.setUpdatesEnabled(False)
-        self._rebuilding_history = True
         try:
-            for i in reversed(range(self.signals_layout.count())):
-                item = self.signals_layout.itemAt(i)
-                if item and item.widget():
-                    widget = self.signals_layout.takeAt(i).widget()
-                    widget.hide()
-                    widget.deleteLater()
+            old = [w for w in (self.signals_layout.itemAt(i).widget() for i in range(self.signals_layout.count()))
+                   if isinstance(w, DiscordMessageCard)]
+            kept = {str(c.message.get("id")): c for c in old if c.message.get("id")} if reuse else {}
 
-            messages = []
+            stored = self._stored_messages()
             self.favorites.reset_messages()
-            group_ids = set(self.get_channel_group_ids()) | set(self.get_alert_channel_ids())
-            watches = self.config.get("member_watches")
-            has_watches = bool(active_watches(watches))
-            for channel_id in self.history.channels():
-                if channel_id in group_ids:
-                    messages.extend(self.history.recent(channel_id, self.KEEP_MESSAGES))
-                elif has_watches:
-                    messages.extend(m for m in self.history.recent(channel_id, self.KEEP_MESSAGES * 4)
-                                    if match_watch(m, watches) >= 0)
-            messages.sort(key=lambda message: int(message.get("id", 0)))
+            for message, _member_hit, _group_hit in stored:
+                self.favorites.add_message(message)          # ignores other channels
 
-            for message in messages:
-                self.handle_incoming_signal(dict(message, _history_load=True))
+            wanted = []                                      # newest first, like the list
+            for message, member_hit, group_hit in reversed(stored):
+                if (member_hit or group_hit) and self._belongs_in_list(message, member_hit) \
+                        and len(wanted) < self.MAX_CARDS:
+                    wanted.append((message, member_hit))
+
+            learned = False
+            for message, _member_hit in reversed(wanted):    # oldest first: the latest name wins
+                if str(message.get("id")) not in kept:
+                    learned |= self.names.learn_from_message(message)
+            if learned:                                      # one file write, not one per message
+                self.names.save()
+                self.reload_filter_options()
+
+            cards = []
+            for message, member_hit in wanted:
+                card = kept.pop(str(message.get("id")), None)
+                if card is None:
+                    self.images.prefetch(url for url, _label in image_items(message))
+                    rule = self.keyword_rules().classify(message)
+                    card = DiscordMessageCard(self._card_data(message, member_hit, rule),
+                                              parent=self.signals_container, theme=self.theme)
+                cards.append(card)
+
+            staying = set(map(id, cards))
+            for card in old:
+                if id(card) not in staying:
+                    self.signals_layout.removeWidget(card)
+                    card.hide()
+                    card.deleteLater()
+            for index, card in enumerate(cards):
+                item = self.signals_layout.itemAt(index)
+                if item is None or item.widget() is not card:
+                    self.signals_layout.removeWidget(card)
+                    self.signals_layout.insertWidget(index, card)
         finally:
-            self._rebuilding_history = False
             self.apply_source_filter()
             self.signals_container.setUpdatesEnabled(True)
+        for channel_id in self.favorites.ids():
+            for message in self.favorites.feed(channel_id):
+                self.images.prefetch(url for url, _label in image_items(message))
+        if self.dc_client is not None:
+            self._request_visible_names()
         self.render_favorites()
         self.persist_favorites()
 
@@ -5312,7 +5362,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
         self._history_ok = success
         self._loading_history = False
-        self._rebuild_history()
+        self._rebuild_history(reuse=True)      # the start-up build used the same settings
         favorites = set(self.get_alert_channel_ids())
         for message in pending:                 # live Favorite messages buffered during the sync
             if str(message.get("channel_id", "")) in favorites:

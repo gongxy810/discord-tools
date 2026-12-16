@@ -5,6 +5,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import http_pool
+
 AVATAR_DIR = Path.home() / '.local/state/dennis-tape-monitor/avatars'
 
 
@@ -77,8 +79,7 @@ class AvatarDownloader:
 
     @staticmethod
     def _http_get(url):
-        import requests
-        response = requests.get(url, timeout=10)
+        response = http_pool.session().get(url, timeout=10)
         return response.content if response.status_code == 200 and response.content else None
 
     def _path(self, url):
