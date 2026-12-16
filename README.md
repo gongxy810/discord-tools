@@ -1,51 +1,53 @@
+**English** | [简体中文](README.zh-CN.md)
+
 # discord-tools
 
-个人 Discord / X 相关工具合集（Windows 11 为主）。每个子目录是一个独立工具，依赖、配置互不干扰。
+A personal collection of Discord / X (Twitter) tools, mainly for Windows 11. Each subfolder is an independent tool with its own dependencies and configuration.
 
-> 更详细的功能说明见各子目录自带的 README（`discord-channel-monitor/README.zh-CN.md`、`discord-read-info/README.zh-CN.md`、`tweetcord/docs/README_zh.md`）。
+> Detailed feature docs live in each tool's own README (`discord-channel-monitor/README.md`, `discord-read-info/README.md`, `tweetcord/docs/README.md`).
 
-## 目录结构
+## Layout
 
 ```text
 discord-tools/
-├── discord-channel-monitor/   # 桌面端频道监听与通知（PyQt6）
-│   ├── app_entry.py           #   启动入口
-│   ├── run.bat                #   双击启动（使用本目录 .venv）
+├── discord-channel-monitor/   # Desktop channel monitor & notifier (PyQt6)
+│   ├── app_entry.py           #   entry point
+│   ├── run.bat                #   double-click launcher (uses this folder's .venv)
 │   ├── requirements.txt
-│   ├── config.example.json    #   配置示例（真实配置不在仓库内）
+│   ├── config.example.json    #   sample config (the real config is not in the repo)
 │   ├── assets/ tools/ tests/ skills/
-│   └── .venv/                 #   独立虚拟环境（已 gitignore）
-├── discord-read-info/         # Discord 读取 / 导出 / 整理 CLI
-│   ├── cli.py                 #   主入口（fetch / search / export-* ...）
-│   ├── discord_api.py         #   REST + CDP 取 token
+│   └── .venv/                 #   dedicated virtualenv (gitignored)
+├── discord-read-info/         # Discord read / export / curate CLI
+│   ├── cli.py                 #   main entry (fetch / search / export-* ...)
+│   ├── discord_api.py         #   REST + CDP token extraction
 │   ├── forum_export.py  history_export.py  bundle_export.py
 │   ├── curate_export.py drive_import.py    fetch_linked_docs.py
-│   ├── channels.example.yaml  #   别名配置示例
+│   ├── channels.example.yaml  #   sample alias config
 │   ├── tests/
-│   └── exported_*/            #   导出数据（已 gitignore）
-├── tweetcord/                 # X(Twitter) 推文 → Discord 频道转发 bot
-│   ├── bot.py                 #   启动入口
+│   └── exported_*/            #   exported data (gitignored)
+├── tweetcord/                 # X (Twitter) tweets -> Discord channel forwarding bot
+│   ├── bot.py                 #   entry point
 │   ├── cogs/ core/ src/ configs/ locales/ test/ docs/
 │   ├── configs.example.yml  compose.yml  Dockerfile
-│   └── .env  configs.yml  *.tw_session  data/   # 本地状态（已 gitignore）
+│   └── .env  configs.yml  *.tw_session  data/   # local state (gitignored)
 ├── .gitignore
-├── README.md
-└── README.zh-CN.md            # 旧版说明（尚未同步更新）
+├── README.md                  # English
+└── README.zh-CN.md            # Simplified Chinese
 ```
 
-| 子目录 | 定位 |
+| Folder | Purpose |
 | --- | --- |
-| `discord-channel-monitor/` | Windows 悬浮窗，多服务器 / 多成员监听，收藏频道置顶（Current entry / TRIM / STOP OUT）、桌面弹窗、逐行提示音、Bark 手机推送、本地历史。 |
-| `discord-read-info/` | 通过 REST API 读取频道历史、搜索、下载图片、删除自己的消息；并含论坛 / 按日期范围导出、整理打包、上传 Google Drive 的脚本。 |
-| `tweetcord/` | 监控 X 账号推文并转发到 Discord 频道（基于上游 Tweetcord，加了按频道关键词过滤 `/customize keywords` 与 X 限流 `retry_after` 退避）。 |
+| `discord-channel-monitor/` | Windows floating window: multi-server / multi-member watching, pinned favorite channels (Current entry / TRIM / STOP OUT), desktop pop-ups, per-row alert sounds, Bark phone push, local history. |
+| `discord-read-info/` | Read channel history via the REST API, search, download images, delete your own messages; plus scripts for forum / date-range export, bundling, and uploading to Google Drive. |
+| `tweetcord/` | Watches X accounts and forwards tweets to Discord channels (based on upstream Tweetcord, with a per-channel keyword filter `/customize keywords` and X rate-limit `retry_after` backoff). |
 
 ---
 
 ## 1. discord-channel-monitor
 
-**环境**：Windows 11，Python 3.11+。依赖见 `requirements.txt`（PyQt6、websockets、python-socks、requests、exchange-calendars、tzdata，Pillow 仅 `tools/crop_icons.py` 用）。该目录有**独立** `.venv`。
+**Requirements**: Windows 11, Python 3.11+. Dependencies are in `requirements.txt` (PyQt6, websockets, python-socks, requests, exchange-calendars, tzdata; Pillow only for `tools/crop_icons.py`). This folder has its **own** `.venv`.
 
-**创建环境**
+**Create the environment**
 
 ```powershell
 cd D:\codes\discord-tools\discord-channel-monitor
@@ -53,26 +55,26 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-**启动**
+**Run**
 
 ```powershell
-.\run.bat                                   # 或
-.\.venv\Scripts\pythonw.exe app_entry.py    # 无控制台窗口
+.\run.bat                                   # or
+.\.venv\Scripts\pythonw.exe app_entry.py    # no console window
 ```
 
-桌面快捷方式 `Discord Monitor.lnk`（仓库不跟踪 `*.lnk`）：目标 `...\discord-channel-monitor\.venv\Scripts\pythonw.exe`，参数 `app_entry.py`，起始位置与图标分别为本目录和 `assets\app_icon.ico`。目录移动后需重建，命令见 `discord-channel-monitor/README.zh-CN.md`。重复启动只会唤起已运行的实例。
+Desktop shortcut `Discord Monitor.lnk` (the repo ignores `*.lnk`): Target `...\discord-channel-monitor\.venv\Scripts\pythonw.exe`, Arguments `app_entry.py`, Start in this folder, Icon `assets\app_icon.ico`. Recreate it if the folder moves (command in `discord-channel-monitor/README.md`). A second launch just raises the running instance.
 
-**配置与数据位置（均在用户目录，不在仓库内）**
+**Config and data (all in your user profile, not in the repo)**
 
-| 内容 | 位置 |
+| What | Where |
 | --- | --- |
-| 设置（含 token、Bark Key） | `~/.dennis_tape_monitor_config.json` |
-| 消息历史、头像 / 图片 / 名称缓存、自定义提示音、日志 | `~/.local/state/dennis-tape-monitor/` |
-| token 缓存、请求预算 | `~/.local/state/discord-cli/` |
+| Settings (incl. token, Bark key) | `~/.dennis_tape_monitor_config.json` |
+| Message history, avatar / image / name caches, custom sounds, logs | `~/.local/state/dennis-tape-monitor/` |
+| Token cache, request budget | `~/.local/state/discord-cli/` |
 
-首次启动后在窗口右上角「设置」填写 Token 与要监听的服务器 / 成员。Bark 也可用环境变量 `BARK_DEVICE_KEY` / `BARK_SERVER`。
+After the first launch, open Settings (top right) and enter your token and the servers / members to watch. Bark can also be set via the env vars `BARK_DEVICE_KEY` / `BARK_SERVER`.
 
-**测试**
+**Tests**
 
 ```powershell
 $env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests
@@ -82,53 +84,53 @@ $env:QT_QPA_PLATFORM='offscreen'; .\.venv\Scripts\python.exe -m pytest -q tests
 
 ## 2. discord-read-info
 
-**环境**：Python 3。第三方依赖：`websockets`、`pyyaml`；仅 `drive_import.py` 额外需要 `google-api-python-client`、`google-auth-oauthlib`。目录内没有 `requirements.txt` 和 `.venv`，可自建 venv 或暂时共用 `discord-channel-monitor/.venv`（已含 websockets，缺 pyyaml 时需另装）。
+**Requirements**: Python 3. Third-party deps: `websockets`, `pyyaml`; only `drive_import.py` additionally needs `google-api-python-client` and `google-auth-oauthlib`. The folder has no `requirements.txt` or `.venv`: create your own venv, or temporarily reuse `discord-channel-monitor/.venv` (it has websockets; install pyyaml if missing).
 
-**取 token**：用 `setup` 启动带远程调试端口的 Chrome 并登录 discord.com，之后 CLI 通过 CDP 读取 token（默认端点 `http://127.0.0.1:9222`，可用环境变量 `DISCORD_CDP_ENDPOINT` 改）。
+**Getting the token**: run `setup` to launch Chrome with a remote-debugging port and log in to discord.com; the CLI then reads the token over CDP (default endpoint `http://127.0.0.1:9222`, override with the `DISCORD_CDP_ENDPOINT` env var).
 
-**配置与数据位置**
+**Config and data**
 
-| 内容 | 位置 |
+| What | Where |
 | --- | --- |
-| 别名（guild / channel / author） | `~/.config/discord-cli/channels.yaml`（模板 `channels.example.yaml`，可用 `DISCORD_CLI_CONFIG` 指定） |
-| token 缓存、Chrome profile | `~/.local/state/discord-cli/` |
-| 导出结果 | 默认当前目录下 `exported_forum/`、`exported_history_*/` 等（`exported_*/` 已 gitignore） |
-| `config.json` | 仅技能元数据（name / description / examples），不含密钥，可入库 |
+| Aliases (guild / channel / author) | `~/.config/discord-cli/channels.yaml` (template: `channels.example.yaml`; override with `DISCORD_CLI_CONFIG`) |
+| Token cache, Chrome profile | `~/.local/state/discord-cli/` |
+| Export output | By default `exported_forum/`, `exported_history_*/` etc. in the current directory (`exported_*/` is gitignored) |
+| `config.json` | Skill metadata only (name / description / examples); contains no secrets and is tracked |
 
-**CLI 命令**（`python cli.py <命令> -h` 查看参数）
+**CLI commands** (run `python cli.py <command> -h` for options)
 
 ```powershell
 cd D:\codes\discord-tools\discord-read-info
-python cli.py setup                                  # 启动 Chrome 并打开 discord.com
-python cli.py status                                 # 检查 CDP 连通
-python cli.py channels                               # 列出已配置别名
+python cli.py setup                                  # launch Chrome and open discord.com
+python cli.py status                                 # check CDP connectivity
+python cli.py channels                               # list configured aliases
 python cli.py fetch <channel_id> --days 3 --out out.json
-python cli.py search ...                             # 服务器范围搜索
-python cli.py images <channel_id> ...                # 下载图片附件
-python cli.py delete <channel_id> ...                # 删除自己发的消息（谨慎）
-python cli.py export-forum <论坛频道> --out exported_forum [--no-attachments] [--max-threads N]
+python cli.py search ...                             # server-wide search
+python cli.py images <channel_id> ...                # download image attachments
+python cli.py delete <channel_id> ...                # delete your own messages (careful)
+python cli.py export-forum <forum channel> --out exported_forum [--no-attachments] [--max-threads N]
 python cli.py export-history --guild-id ID --from-date 2026-12-01 --to-date 2026-12-11 [--channel-id ID ...] [--author-id ID] [--out DIR]
-python cli.py export-range  ...                      # 与 export-history 等价
+python cli.py export-range  ...                      # same as export-history
 ```
 
-**导出 / 整理脚本**（均为独立脚本，可重复运行）
+**Export / curation scripts** (standalone, re-runnable)
 
-| 脚本 | 作用 |
+| Script | Purpose |
 | --- | --- |
-| `forum_export.py` | 导出论坛频道（type 15）所有帖子与附件；遇 429 自动等待重试，重跑会跳过已下载附件。 |
-| `history_export.py` | 导出美东日期范围内整个 guild 或指定频道 / 帖子的消息与附件，生成 `history_manifest.json`、`summary.md`、`attachments/`。 |
-| `bundle_export.py <export_dir>` | 把 `export-history` 目录整理成可分析的包：图片目录、文件与链接清单、按频道 / 主题汇总。 |
-| `curate_export.py <export_dir>` | 在 `<export_dir>/curated_analysis/` 下按关键词规则筛选整理（只读原始导出）。 |
-| `fetch_linked_docs.py <export_dir>` | 保存 curated_analysis 里列出的 Google Docs / Gemini 分享页（仅公开访问）。 |
-| `drive_import.py` | 把论坛导出上传到 Google Drive（需 `credentials.json`，状态存 `.drive_import_state.json`）。 |
+| `forum_export.py` | Export every post and attachment of a forum channel (type 15); waits out HTTP 429 and retries; re-runs skip already-downloaded attachments. |
+| `history_export.py` | Export messages and attachments in a US-Eastern date range for a whole guild or specific channels / threads; writes `history_manifest.json`, `summary.md`, `attachments/`. |
+| `bundle_export.py <export_dir>` | Turn an `export-history` folder into an analysis-ready bundle: image catalog, files & links list, per-channel / per-topic summaries. |
+| `curate_export.py <export_dir>` | Build `<export_dir>/curated_analysis/` using keyword rules (read-only on the raw export). |
+| `fetch_linked_docs.py <export_dir>` | Save the Google Docs / Gemini share pages listed in curated_analysis (public access only). |
+| `drive_import.py` | Upload a forum export to Google Drive (needs `credentials.json`; state kept in `.drive_import_state.json`). |
 
-**测试**：`python -m pytest -q tests`（需 pytest）。
+**Tests**: `python -m pytest -q tests` (requires pytest).
 
 ---
 
 ## 3. tweetcord
 
-**环境**：Python + Discord bot。依赖见 `requirements.txt`（discord.py 2.7.1、tweety-ns 2.5.3、python-dotenv、pyyaml、aiosqlite）。**目录内未内置 `.venv`**，运行前需自行创建：
+**Requirements**: Python + a Discord bot. Dependencies are in `requirements.txt` (discord.py 2.7.1, tweety-ns 2.5.3, python-dotenv, pyyaml, aiosqlite). **No `.venv` is bundled**; create one before running:
 
 ```powershell
 cd D:\codes\discord-tools\tweetcord
@@ -136,44 +138,44 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-**配置与数据位置（均已 gitignore）**
+**Config and data (all gitignored)**
 
-| 文件 | 内容 |
+| File | Contents |
 | --- | --- |
-| `.env` | `BOT_TOKEN`（Discord bot）、`TWITTER_TOKEN`、`DATA_PATH` |
-| `configs.yml` | 运行参数，模板 `configs.example.yml`；`configs/configs.generated.yml` 由程序生成 |
-| `acc1.tw_session` | X 登录会话 |
-| `data/tracked_accounts.db` | 已追踪账号的 SQLite 数据库 |
-| `console.log` | 运行日志 |
+| `.env` | `BOT_TOKEN` (Discord bot), `TWITTER_TOKEN`, `DATA_PATH` |
+| `configs.yml` | Runtime settings; template `configs.example.yml`; `configs/configs.generated.yml` is generated by the app |
+| `acc1.tw_session` | X login session |
+| `data/tracked_accounts.db` | SQLite database of tracked accounts |
+| `console.log` | Runtime log |
 
-**启动**
+**Run**
 
 ```powershell
 .\.venv\Scripts\python.exe bot.py
-# 或 Docker：docker compose up -d   （见 compose.yml，挂载 ./data 与 ./configs.yml）
+# or Docker: docker compose up -d   (see compose.yml; mounts ./data and ./configs.yml)
 ```
 
-**Discord 斜杠命令**（需管理员权限）：`/add notifier`、`/remove notifier`、`/customize settings`、`/customize keywords`（按频道关键词过滤），`/customize translation`、`/list users`、`/sync`。更多见 `tweetcord/docs/`。
+**Discord slash commands** (admin permission required): `/add notifier`, `/remove notifier`, `/customize settings`, `/customize keywords` (per-channel keyword filter), `/customize translation`, `/list users`, `/sync`. More in `tweetcord/docs/`.
 
-**测试**：`pip install -r requirements-dev.txt` 后在 `tweetcord/` 下运行 `pytest`。
+**Tests**: `pip install -r requirements-dev.txt`, then run `pytest` inside `tweetcord/`.
 
 ---
 
-## 隐私与安全
+## Privacy & security
 
-以下均为**本地敏感状态**，已被 `.gitignore` 忽略，**严禁提交到 GitHub**：
+The following are **local sensitive state**. They are ignored by `.gitignore` and must **never be committed to GitHub**:
 
-- `.env`、`.env.*`（Bot token、X token）
-- `*.tw_session`（X 登录会话）
-- `configs.yml`、`configs.generated.yml`
-- `*.db`、`*.sqlite`（如 `tracked_accounts.db`）
-- `token*.json`、`credentials.json`、`client_secret*.json`、`*service-account*.json`、`.drive_import_state.json*`
-- `*.key`、`*.pem`
-- `exported_*/`（导出的聊天记录与附件，含他人隐私）
-- `.venv/`、`__pycache__/`、`.pytest_cache/`、`*.log`、`*.lnk`
-- 用户目录里的 `~/.dennis_tape_monitor_config.json`、`~/.local/state/...`、`~/.config/discord-cli/`（本就在仓库之外）
+- `.env`, `.env.*` (bot token, X token)
+- `*.tw_session` (X login session)
+- `configs.yml`, `configs.generated.yml`
+- `*.db`, `*.sqlite` (e.g. `tracked_accounts.db`)
+- `token*.json`, `credentials.json`, `client_secret*.json`, `*service-account*.json`, `.drive_import_state.json*`
+- `*.key`, `*.pem`
+- `exported_*/` (exported chats and attachments, containing other people's data)
+- `.venv/`, `__pycache__/`, `.pytest_cache/`, `*.log`, `*.lnk`
+- `~/.dennis_tape_monitor_config.json`, `~/.local/state/...`, `~/.config/discord-cli/` in your user profile (outside the repo anyway)
 
-提交前自检：
+Pre-commit self-check:
 
 ```powershell
 git status --short --ignored
@@ -181,4 +183,4 @@ git diff --cached --name-only
 ```
 
 > [!WARNING]
-> `discord-channel-monitor` 和 `discord-read-info` 使用你自己的 Discord **用户 token**，自动化用户账号可能违反 Discord 服务条款，风险自负。token 等同密码，不要截图、粘贴或分享。
+> `discord-channel-monitor` and `discord-read-info` use your own Discord **user token**. Automating a user account may violate Discord's Terms of Service; use at your own risk. A token is as sensitive as a password: never screenshot, paste or share it.
