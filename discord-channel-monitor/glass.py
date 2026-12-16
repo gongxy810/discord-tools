@@ -323,6 +323,8 @@ class GlassIconButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if not self.isEnabled():
+            painter.setOpacity(0.4)
         danger = self.kind == "close" and self._hover
         active = self.isCheckable() and self.isChecked()
         g = glass_layers(self.theme)

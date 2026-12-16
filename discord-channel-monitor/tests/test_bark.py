@@ -202,25 +202,32 @@ class TestBarkConfig(unittest.TestCase):
 
     def test_compose_favorite_and_member_formats(self):
         args = ("Server · #alerts", "Sam", "BTO SPX 7000c   @ 2.10\n\nsize small", "SPX 7000c", "ENTRY", "01-02 10:04:05")
-        link = "https://discord.com/channels/1/2/3"
-        title, body = bark.compose(*args, trigger="ENTRY", favorite=True, link=link)
+        title, body = bark.compose(*args, trigger="ENTRY", favorite=True)
         self.assertEqual(title, "⭐ #alerts · ENTRY")
         self.assertEqual(body.splitlines(), ["Sam · SPX 7000c · 01-02 10:04:05 ET",
-                                             "BTO SPX 7000c @ 2.10 size small", link])
-        title, body = bark.compose(*args, trigger="ENTRY", favorite=False, link=link)
+                                             "BTO SPX 7000c @ 2.10 size small"])
+        title, body = bark.compose(*args, trigger="ENTRY", favorite=False)
         self.assertEqual(title, "👤 Sam · ENTRY · #alerts")
         self.assertEqual(body.splitlines()[0], "Server · SPX 7000c · 01-02 10:04:05 ET")
-        self.assertEqual(body.splitlines()[-1], link)
+
+    def test_message_links_are_kept_out_of_the_body(self):
+        for raw in ("https://discord.com/channels/1/2/3", "<https://ptb.discord.com/channels/@me/2/3>",
+                    "discord://-/channels/1/2/3"):
+            body = bark.compose("#a", "Sam", f"SPX 7000c {raw} size small")[1]
+            self.assertEqual(body, "Sam\nSPX 7000c size small")
+        self.assertIn("https://example.com/chart", bark.compose("#a", "Sam", "see https://example.com/chart")[1])
+        link = "https://discord.com/channels/1/2/3"
+        _url, payload = bark.build_request({"bark_device_key": FAKE_KEY}, "t", "SPX 7000c", link)
+        self.assertEqual((payload["url"], payload["body"], payload["level"], payload["sound"], payload["ttl"]),
+                         (link, "SPX 7000c", "timeSensitive", "glass", 600))
 
     def test_compose_limits(self):
-        link = "https://discord.com/channels/1/2/3"
         for favorite in (True, False):
             title, body = bark.compose("s" * 300 + " · #" + "c" * 300, "a" * 300, "y" * 5000,
-                                       trigger="ENTRY", favorite=favorite, link=link)
+                                       trigger="ENTRY", favorite=favorite)
             self.assertLessEqual(len(title), bark.TITLE_MAX)
             self.assertIn("ENTRY", title)                                  # long names never push it out
-            self.assertTrue(body.endswith("\n" + link))
-            self.assertLessEqual(len(body), bark.BODY_MAX + 1 + len(link))
+            self.assertLessEqual(len(body), bark.BODY_MAX)
         body = bark.compose("#a", "Sam", "x " * 400 + "URGENT now", focus="URGENT")[1]
         self.assertIn("URGENT now", body)                                  # excerpt moves to the hit
 
@@ -345,7 +352,7 @@ class TestBarkTrigger(WindowCase):
         title, body, *_rest = w.bark.push.call_args[0]
         self.assertEqual(title, "⭐ #alerts · ENTRY")
         self.assertIn("someone", body.splitlines()[0])
-        self.assertIn("/channels/777/", body.splitlines()[-1])
+        self.assertNotIn("http", body)
         self.assertIn("SPX 7000c", body)
         self.assertIn("ET", body)
         self.assertEqual(w.bark.push.call_args[0][2], f"https://discord.com/channels/777/{FAV}/20001")

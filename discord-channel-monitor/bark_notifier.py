@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 import requests
 
+from signal_tools import strip_jump_links
+
 DEFAULT_SERVER = "https://api.day.app"
 LEVELS = ("timeSensitive", "active", "critical", "passive")
 DEFAULT_LEVEL = "timeSensitive"
@@ -154,12 +156,13 @@ def _excerpt(text: str, limit: int, focus: str = "") -> str:
 
 def compose(where: str, author: str, content: str, contract: str = "", status: str = "",
             time_str: str = "", template: str = "", *, trigger: str = "", favorite: bool = True,
-            link: str = "", focus: str = "") -> tuple:
+            focus: str = "") -> tuple:
     """(title, body) of a push. `where` is "server · #channel" (or just the channel).
 
     Favorite channel:   ⭐ #channel · trigger            body: author · contract · ET time
     Member / keyword:   👤 author · trigger · #channel   body: server · contract · ET time
-    followed by the message text and the link. `template` replaces the title."""
+    followed by the message text. Discord message links never appear in it: the tap target goes
+    in the payload's `url`. `template` replaces the title."""
     server, sep, channel = str(where or "").partition(" · #")
     server, channel = (server, f"#{channel}") if sep else ("", server)
     author = " ".join(str(author or "").split())
@@ -170,8 +173,8 @@ def compose(where: str, author: str, content: str, contract: str = "", status: s
         title = ("⭐ " if favorite else "👤 ") + " · ".join(p for p in parts if p)
     first = author if favorite else server
     head = " · ".join(p for p in (_clip(first, 40), contract, f"{time_str} ET" if time_str else "") if p)
-    text = _excerpt(content, max(1, BODY_MAX - len(head) - 1), focus)
-    return _clip(title, TITLE_MAX), "\n".join(p for p in (head, text, link) if p) or "-"
+    text = _excerpt(strip_jump_links(content), max(1, BODY_MAX - len(head) - 1), focus)
+    return _clip(title, TITLE_MAX), "\n".join(p for p in (head, text) if p) or "-"
 
 
 def build_payload(cfg: dict, title: str, body: str, link: str = "", avatar: str = "") -> dict:

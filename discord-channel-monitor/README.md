@@ -17,7 +17,7 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 <img src="assets/screenshots/ui_panel_toasts_dark_en.webp" alt="Main panel and pop-up stack, dark mode" width="860">
 <img src="assets/screenshots/ui_panel_toasts_light_en.webp" alt="Main panel and pop-up stack, light mode" width="860">
 
-- **Main panel (left):** toolbar (language, sound, theme, pin, clear, mark read, settings), Member / Server filters, ticker search with **Signals only**, then the ⭐ Favorite area. Each signal channel keeps its pinned **Current entry** above **TRIM** / **STOP OUT** updates, and mentions are shown as names (`@Alerts`, `@Sam`). Below that is the ordinary message stream: author, server · channel and ET time. A keyword hit gets a highlighted border. Double-click a card to copy its contract (a small "✓ Copied" badge appears); right-click for the menu; click the channel or time to open the message in Discord.
+- **Main panel (left):** toolbar (language, sound, theme, text size, pin, clear, mark read, settings), Member / Server filters, ticker search with **Signals only**, then the ⭐ Favorite area. Each signal channel keeps its pinned **Current entry** above **TRIM** / **STOP OUT** updates, and mentions are shown as names (`@Alerts`, `@Sam`). Below that is the ordinary message stream: author, server · channel and ET time. A keyword hit gets a highlighted border. Double-click a card to copy its contract (a small "✓ Copied" badge appears); click it to open the original message in Discord; right-click for the menu.
 - **Pop-up stack (right):** Favorite pop-ups stay on top with a highlight border and inner glow in your **theme accent colour** until closed; a STOP OUT turns the pop-up grey with a **Closed · hides in 30s** countdown. Ordinary pop-ups stack below without overlapping and hide after 3 minutes by default. Each has a × button; clicking a pop-up opens the panel.
 
 **Settings**
@@ -97,7 +97,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. Ordinary chat, noise-keyword messages and loaded history are never pushed.
 - **Quiet hours do not mute Bark**: desktop pop-ups stay hidden, but alerts still reach your phone. Use iOS Focus / Do Not Disturb or the Bark switch to silence them.
 - Tapping the notification opens the message in Discord.
-- The title tells you what set it off: `⭐ #channel · trigger` for a Favorite channel, `👤 author · trigger · #channel` for a signal or keyword elsewhere. The body has the key details, the message text (about 240 characters) and the message link.
+- The title tells you what set it off: `⭐ #channel · trigger` for a Favorite channel, `👤 author · trigger · #channel` for a signal or keyword elsewhere. The body has the key details, and the message text (about 240 characters). The message link is not shown; tapping the notification opens it.
 - Sending runs on background threads with a 3-second timeout, so the window and pop-ups never wait for it. A failed push is only written to `~/.local/state/dennis-tape-monitor/bark.log` (key masked); no error dialog interrupts you.
 - The key is stored only in your local config (the settings field is masked), or set it with the environment variables `BARK_DEVICE_KEY` / `BARK_SERVER`. `config.example.json` holds empty placeholders only.
 
@@ -131,11 +131,13 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - Messages written by Discord members are always shown exactly as written; they are never translated.
 
 ### 9. Intraday tools
+- **Text size**: **A−** / **A+** in the toolbar scale the message area (Favorites, message cards and filters) from 80% to 160% in 10% steps. Hover to see the current size. The toolbar, Settings and pop-ups keep their size, and the choice is saved (`font_scale`).
 - **Readable mentions**: `<@&role>`, `<@user>` and `<#channel>` in cards and pop-ups show as `@role name`, `@user name` and `#channel name`. Names come from what the app already learned from Discord (server roles, mentioned users, channels); unknown ones show as `@role` / `@user` / `#channel` instead of long numbers. This also applies to the Favorite area and the pinned bar. When a server's role list is unknown (history messages carry no server ID), the app maps channel → server and reads that server's roles once with your token, then caches them.
 - **Copy & jump**:
   - Double-click a card, a Favorite message or the pinned bar (body, author or avatar) to copy the option contract in it (`712C`, `SPX 7070p`, `QQQ 645c`), or the whole text if there is none. A small rounded, translucent "✓ Copied" badge (matching the dark or light theme) appears by the cursor and fades out after about a second; it never takes focus or blocks clicks.
   - Right-click a card or pop-up: **Copy text**, **Copy contract …**, **Open in Discord**.
-  - Click a card's server · channel or time, or a pop-up's title or time, to open the original message in the Discord app (`discord://discord.com/channels/{guild}/{channel}/{message}`).
+  - Click a card, a Favorite message or the pinned bar to open the original message in the Discord desktop app (`discord://-/channels/{guild}/{channel}/{message}`), or in the browser if the app isn't installed. The jump waits about half a second to tell a click from a double-click; the server · channel and time labels jump at once. Images, attachments and buttons keep their own clicks, and dragging to select text never jumps.
+  - Raw Discord message links are hidden in the list. Other links stay visible.
 - **Closed positions**: when a Favorite channel posts `STOP OUT` / `ALL OUT` / `STC`, its pinned pop-up turns grey with a **Closed · hides in 30s** badge and closes itself after the countdown, so you never mistake it for an open position.
 - **Keyword rules** (Settings, `|`-separated, regex allowed, whole words, case-insensitive):
   - **Strong keywords** (default `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC`): the card and the pop-up get a highlighted border.
@@ -269,7 +271,6 @@ After a reconnect, the newest missed message of each Favorite channel may still 
 ⭐ #spx-alerts · ENTRY
 Sam · SPX 7000c · 01-02 10:04:05 ET
 BTO SPX 7000c @ 2.10, small size
-https://discord.com/channels/...
 ```
 
 **👤 Signal or keyword from another monitored channel or member**: the author comes first, then the signal or keyword, then the channel.
@@ -278,7 +279,6 @@ https://discord.com/channels/...
 👤 Sam · Keyword TP · #trading-floor
 Example Server · 01-02 10:04:05 ET
 TP 1 is close, watch the level
-https://discord.com/channels/...
 ```
 
 The trigger is one of:

@@ -46,7 +46,7 @@ from bark_notifier import (DEFAULTS as BARK_DEFAULTS, DEFAULT_LEVEL as BARK_DEFA
                            MAX_TTL as BARK_MAX_TTL, BarkNotifier, compose as bark_compose, migrate as migrate_bark,
                            setup_file_log as setup_bark_log, sound_of as bark_sound_of, ttl_of as bark_ttl_of)
 from signal_tools import (ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
-                          extract_contract, is_close_signal, is_trade_signal, message_link, web_message_link, close_label, strong_hits,
+                          extract_contract, is_close_signal, is_trade_signal, message_link, strip_jump_links, web_message_link, close_label, strong_hits,
                           resolve_mentions, rule_is_valid)
 from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
                             FAVORITE_DEFAULT_SOUND, FOLLOW_GLOBAL as SOUND_FOLLOW_GLOBAL,
@@ -54,7 +54,9 @@ from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOI
 from i18n import (LANGUAGES, SHORT_NAMES, language, language_bus, normalize_language, set_language, tr,
                   translate_status)
 from shortcut_icons import update_shortcut_icons_async
+import font_scale
 import win_glass
+from font_scale import scale_layout, sp
 
 CONFIG_PATH = os.path.expanduser("~/.dennis_tape_monitor_config.json")
 IMAGE_CACHE_DIR = IMAGE_DIR
@@ -62,7 +64,7 @@ HISTORY_DB_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/history
 BARK_LOG_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/bark.log")
 NY_TZ = ZoneInfo("America/New_York")
 MIN_WINDOW_WIDTH = 440
-HEADER_BUTTON_SIZE = 22      # 9 round header buttons; compact so the avatar + name keep their room
+HEADER_BUTTON_SIZE = 22      # 11 round header buttons; compact so the avatar + name keep their room
 HEADER_BUTTON_SPACING = 3     # full "Discord Monitor" title / account name + 8 header buttons (Segoe UI: ~437px)
 MIN_WINDOW_HEIGHT = 360
 DEFAULT_WINDOW_SIZE = (440, 640)
@@ -183,6 +185,12 @@ def message_matches_keywords(message: dict, keywords: list) -> bool:
     text = "\n".join(parts).upper()
     return any(keyword.upper() in text for keyword in keywords)
 
+def clean_links(text: str) -> str:
+    """Message text for display: raw Discord message links removed (clicking the message opens
+    it anyway); a message that was nothing but a link gets a short label instead."""
+    return strip_jump_links(text) or (tr("card.jump_link") if text else "")
+
+
 def custom_message_toast(message: dict, names=None) -> dict:
     author_name = author_display(message)
     guild_id = message.get("guild_id")
@@ -198,7 +206,7 @@ def custom_message_toast(message: dict, names=None) -> dict:
                 content = str(embed.get("description") or embed.get("title") or "").strip()
                 if content:
                     break
-    content = resolve_mentions(content, names, message)
+    content = clean_links(resolve_mentions(content, names, message))
     return {
         "source": "CUSTOM",
         "id": str(message.get("id") or ""),
@@ -257,6 +265,7 @@ def load_config() -> dict:
         "watch_slots": DEFAULT_SLOT_COUNT,
         "opacity": 0.92,
         "theme": "dark",
+        "font_scale": font_scale.DEFAULT_SCALE,
         "accent": DEFAULT_ACCENT,
         "app_icon": DEFAULT_ICON,
         "bg_image": "",
@@ -367,6 +376,15 @@ def bark_wanted(message: dict, rule: str, favorite: bool) -> bool:
 BARK_STATUS = {"entry": "ENTRY", "trim": "TRIM"}
 
 
+def with_guild(message: dict, names=None) -> dict:
+    """The message with its server id, looked up by channel for old history that lacks it."""
+    message = message or {}
+    if message.get("guild_id") or names is None or not hasattr(names, "guild_of"):
+        return message
+    guild = names.guild_of(message.get("channel_id"))
+    return dict(message, guild_id=guild) if str(guild or "").isdigit() else message
+
+
 def bark_alert(message: dict, names, rules: KeywordRules, template: str, favorite: bool) -> tuple:
     """(title, body, link, avatar url) of the push for `message`; shared by real pushes and the
     Settings preview."""
@@ -377,10 +395,10 @@ def bark_alert(message: dict, names, rules: KeywordRules, template: str, favorit
     words = strong_hits(rules, message)
     # What set it off: the signal, else the keywords, else just a new Favorite message.
     trigger = status or (tr("bark.keyword", words=", ".join(words)) if words else tr("bark.new_message"))
-    link = web_message_link(message)
+    link = web_message_link(with_guild(message, names))
     title, body = bark_compose(parsed.get("channel_name", ""), parsed.get("author_name", ""), text,
                                extract_contract(text), status, message_et_time(message), template,
-                               trigger=trigger, favorite=favorite, link=link, focus=words[0] if words else "")
+                               trigger=trigger, favorite=favorite, focus=words[0] if words else "")
     return title, body, link, speaker_avatar_url(message)
 
 
@@ -574,6 +592,11 @@ class ElidedLabel(QLabel):
 
     def full_text(self):
         return self._full
+
+    def set_min_chars(self, count):
+        """Enlarged text: keep fewer characters so the header line still fits a narrow panel."""
+        self.min_chars = max(2, int(count / max(1.0, font_scale.scale()) ** 2))
+        self.updateGeometry()
 
     def _text_width(self, text):
         return self.fontMetrics().horizontalAdvance(text) + 4
@@ -1973,10 +1996,32 @@ def copy_to_clipboard(text: str, anchor=None) -> str:
     return text or ""
 
 
+def launch_discord(link: str) -> bool:
+    """Hand a discord:// link to the desktop app; False when it is not installed.
+    Goes to Windows directly: QUrl rejects the "-" host of discord://-/ as invalid. The registry
+    check avoids the "find an app to open this link" box."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"discord\shell\open\command"):
+            pass
+        os.startfile(link)
+        return True
+    except OSError:
+        return False
+
+
 def open_message_link(message: dict) -> bool:
-    """Open the message in the local Discord app (discord:// deep link)."""
+    """Open the message in the Discord desktop app, or in the browser without one.
+    False (and nothing happens) when the message has no ids."""
+    message = with_guild(message, DiscordMessageCard.name_cache)
     link = message_link(message)
-    return bool(link) and QDesktopServices.openUrl(QUrl(link))
+    if not link:
+        return False
+    if launch_discord(link):
+        return True
+    return QDesktopServices.openUrl(QUrl(web_message_link(message)))
 
 
 def message_menu(parent, message: dict, text: str) -> QMenu:
@@ -1999,22 +2044,51 @@ def copy_contract_or_text(text: str, anchor=None) -> str:
 def readable_text(message: dict) -> str:
     """A message's text with mentions resolved through the shared name cache."""
     message = message or {}
-    return resolve_mentions(str(message.get("content") or ""), DiscordMessageCard.name_cache, message)
+    return clean_links(resolve_mentions(str(message.get("content") or ""), DiscordMessageCard.name_cache, message))
 
 
 class MessageActions:
     """Copy / jump behaviour shared by list cards, Favorite rows and the pinned entry bar:
-    double-click anywhere copies the contract (else the text), right-click opens the menu,
-    clicking `link_labels` (time / channel) opens the message in Discord. Child labels
-    are watched with an event filter so none of them can swallow the double-click."""
+    a click opens the message in Discord, a double-click copies the contract (else the text),
+    right-click opens the menu. Because the first half of a double-click looks like a click, the
+    jump waits for the system double-click time; `link_labels` (time / channel) jump at once.
+    Dragging (selecting text, moving the window) is never a click, and buttons, attachment
+    links and images keep their own clicks. Child labels are watched with an event filter so
+    none of them can swallow the mouse."""
     link_labels = ()
+    _press_at = None
+    _click_timer = None
 
     def watch_children(self, labels):
         """Text labels to watch (not thumbnails / attachment links: they keep their own clicks)."""
+        self._watched = tuple(labels)
         for label in labels:
             label.installEventFilter(self)
-        for label in self.link_labels:
-            label.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._click_timer = QTimer(self, singleShot=True)
+        self._click_timer.timeout.connect(lambda: open_message_link(self.message or {}))
+        self.update_jump_hint()
+
+    def update_jump_hint(self):
+        """Hand cursor + tool tip, only when the message has the ids to jump to."""
+        can_jump = bool(message_link(self.message or {}))
+        shape = Qt.CursorShape.PointingHandCursor if can_jump else Qt.CursorShape.ArrowCursor
+        for widget in (self, *self._watched):
+            widget.setCursor(QCursor(shape))
+        self.setToolTip(tr("card.jump_tip") if can_jump else "")
+
+    def _press(self, event):
+        left = event.button() == Qt.MouseButton.LeftButton
+        self._press_at = event.globalPosition().toPoint() if left else None
+
+    def _release(self, event, source=None):
+        """Arm the delayed jump if press and release make a plain click."""
+        start, self._press_at = self._press_at, None
+        if start is None or event.button() != Qt.MouseButton.LeftButton or not message_link(self.message or {}):
+            return
+        moved = (event.globalPosition().toPoint() - start).manhattanLength()
+        selecting = isinstance(source, QLabel) and source.hasSelectedText()
+        if moved < QApplication.startDragDistance() and not selecting:
+            self._click_timer.start(QApplication.doubleClickInterval())
 
     def action_text(self) -> str:
         raise NotImplementedError
@@ -2022,16 +2096,38 @@ class MessageActions:
     def eventFilter(self, obj, event):
         et = event.type()
         if et == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
-            copy_contract_or_text(self.action_text(), self)
+            self._double_click()
             return True
-        if et == QEvent.Type.MouseButtonRelease and obj in self.link_labels \
-                and event.button() == Qt.MouseButton.LeftButton and open_message_link(self.message or {}):
-            return True
+        if et == QEvent.Type.MouseButtonPress:
+            self._press(event)
+        elif et == QEvent.Type.MouseButtonRelease:
+            if obj in self.link_labels and event.button() == Qt.MouseButton.LeftButton \
+                    and open_message_link(self.message or {}):
+                self._press_at = None
+                return True
+            self._release(event, obj)
         return super().eventFilter(obj, event)
+
+    def _double_click(self):
+        self._click_timer.stop()
+        self._press_at = None
+        copy_contract_or_text(self.action_text(), self)
+
+    def mousePressEvent(self, event):
+        # Clicks on unwatched children bubble up here: those with their own action do not jump.
+        child = self.childAt(event.position().toPoint())
+        if child is None or (not isinstance(child, (QPushButton, ImageThumb))
+                             and child is not getattr(self, "links", None)):
+            self._press(event)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._release(event)
+        super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            copy_contract_or_text(self.action_text(), self)
+            self._double_click()
         super().mouseDoubleClickEvent(event)
 
     def contextMenuEvent(self, event):
@@ -2061,16 +2157,12 @@ class DiscordMessageCard(MessageActions, GlassFrame):
         self.author_name = author_display(self.message)
         self.avatar_url = avatar_url(self.message.get("author") or {})
         self.theme = theme
-        outer = QHBoxLayout(self)
-        outer.setContentsMargins(16, 8, 12, 8)
-        outer.setSpacing(10)
+        outer = self._outer = QHBoxLayout(self)
         self.avatar_label = QLabel()
         self.avatar_label.setFixedSize(self.AVATAR_SIZE, self.AVATAR_SIZE)
         self.avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(self.avatar_label, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self._layout = QVBoxLayout()
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(4)
         outer.addLayout(self._layout, 1)
         self.rule = self.message.get("_rule", "")          # "strong" | "noise" | ""
         self.is_signal = bool(self.message.get("_signal"))
@@ -2101,7 +2193,7 @@ class DiscordMessageCard(MessageActions, GlassFrame):
         self.avatar_label.setText(initial)
         self.avatar_label.setStyleSheet(
             f"background: {self.accent}; color: #FFFFFF; border-radius: {self.AVATAR_SIZE // 2}px;"
-            " font-size: 12px; font-weight: 800;")
+            f" font-size: {sp(12)}px; font-weight: 800;")
 
     def _build(self):
         """Create the card's widgets exactly once. Later updates only change text, so a
@@ -2187,7 +2279,7 @@ class DiscordMessageCard(MessageActions, GlassFrame):
         if self.where_label.full_text() != where:
             self.where_label.setText(where)
         self.where_label.setToolTip(f"{where}\nServer ID: {self.guild_id or '-'}\nChannel ID: {self.channel_id}\n{tr('card.link_tip')}")
-        body = resolve_mentions(self._body_text(), names, self.message)      # names may have arrived
+        body = clean_links(resolve_mentions(self._body_text(), names, self.message))      # names may have arrived
         if self.body_label.text() != body:
             self.body_label.setText(body)
         if self.guild_icon_label is not None:
@@ -2206,6 +2298,7 @@ class DiscordMessageCard(MessageActions, GlassFrame):
         if self.group_badge is not None:
             self.group_badge.setText(tr("card.group"))
         self.refresh_names()
+        self.update_jump_hint()
         ts = format_card_timestamps(self.message.get("timestamp"))
         self.time_label.setText(ts["et_compact"])
         self.time_label.setToolTip(tr("card.et_tip", time=ts['et_full'], zone=ts['et_zone']) + "\n" + tr("card.link_tip"))
@@ -2214,20 +2307,24 @@ class DiscordMessageCard(MessageActions, GlassFrame):
         self.apply_colors()
 
     def apply_colors(self):
-        """Theme colours of the existing labels: no widget is created or destroyed."""
+        """Theme colours and text scale of the existing labels: no widget is created or destroyed."""
+        scale_layout(self._outer, (16, 8, 12, 8), 10)
+        scale_layout(self._layout, (0, 0, 0, 0), 4)
+        self.author_label.set_min_chars(8)
+        self.where_label.set_min_chars(6)
         is_dark = self.theme == "dark"
         accent = self.accent
         p = pal(self.theme)
         name_color = QColor(accent).lighter(135).name() if is_dark else QColor(accent).darker(125).name()
-        self.author_label.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent; border: none;")
+        self.author_label.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; font-weight: 700; background: transparent; border: none;")
         if self.group_badge is not None:
-            self.group_badge.setStyleSheet(f"color: {p['muted']}; font-size: 9px; font-weight: 700; background: transparent; border: none;")
-        self.where_label.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent; border: none;")
-        self.time_label.setStyleSheet(f"color: {p['muted']}; font-size: 10px; font-family: {MONO_FONT_CSS}; background: transparent; border: none;")
-        self.body_label.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; background: transparent; border: none; padding-top: 2px;")
+            self.group_badge.setStyleSheet(f"color: {p['muted']}; font-size: {sp(9)}px; font-weight: 700; background: transparent; border: none;")
+        self.where_label.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: {sp(10)}px; background: transparent; border: none;")
+        self.time_label.setStyleSheet(f"color: {p['muted']}; font-size: {sp(10)}px; font-family: {MONO_FONT_CSS}; background: transparent; border: none;")
+        self.body_label.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; background: transparent; border: none; padding-top: {sp(2)}px;")
         for link in self.link_buttons:
             link.setStyleSheet(f"text-align: left; color: {'#A5B4FC' if is_dark else '#4338CA'}; background: {glass_rgba(accent, 0.12)};"
-                               f" border: 1px solid {glass_rgba(accent, 0.30)}; border-radius: 12px; padding: 3px 10px; font-size: 11px;")
+                               f" border: 1px solid {glass_rgba(accent, 0.30)}; border-radius: {sp(10)}px; padding: {sp(3)}px {sp(10)}px; font-size: {sp(11)}px;")
 
     def set_theme(self, theme: str):
         self.theme = theme
@@ -2386,10 +2483,10 @@ class ImageThumb(QLabel):
         p = pal(theme)
         if self.state == "failed":
             color = QColor(accent_colors()[0]).lighter(130).name() if theme == "dark" else accent_colors()[0]
-            self.setStyleSheet(f"color: {color}; font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
+            self.setStyleSheet(f"color: {color}; font-family: {UI_FONT_CSS}; font-size: {sp(11)}px; background: transparent;")
         else:
             self.setStyleSheet(f"color: {p['subtle']}; background: {p['control']}; border: 1px solid {p['control_border']};"
-                               f" border-radius: {int(self.RADIUS)}px; font-family: {UI_FONT_CSS}; font-size: 10px;")
+                               f" border-radius: {int(self.RADIUS)}px; font-family: {UI_FONT_CSS}; font-size: {sp(10)}px;")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -2574,9 +2671,7 @@ class FavoriteMessageRow(MessageActions, QFrame):
         self.message = message
         self.kind = message.get("kind") or ""
         self.setObjectName("FavRow")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 5, 8, 5)
-        layout.setSpacing(2)
+        layout = self._outer = QVBoxLayout(self)
         head = QHBoxLayout()
         head.setSpacing(6)
         self.badge = _label(SIGNAL_STYLES.get(self.kind, {}).get("badge", ""))
@@ -2601,25 +2696,27 @@ class FavoriteMessageRow(MessageActions, QFrame):
 
     def set_theme(self, theme):
         self.theme = theme
+        scale_layout(self._outer, (10, 5, 8, 5), 2)
+        self.meta.set_min_chars(8)
         p = pal(theme)
         m = self.message
         dark = theme == "dark"
         ts = format_card_timestamps(m.get("timestamp"))
         self.meta.setText(" · ".join(x for x in (m.get("author_name"), ts["et_full"]) if x))
-        self.meta.setStyleSheet(f"color: {p['subtle']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent;")
+        self.meta.setStyleSheet(f"color: {p['subtle']}; font-family: {UI_FONT_CSS}; font-size: {sp(10)}px; background: transparent;")
         style = SIGNAL_STYLES.get(self.kind)
         text_color = (style["text_dark"] if dark else style["text_light"]) if style else p["text"]
         if style:
-            self.badge.setStyleSheet(f"color: #FFFFFF; background: {style['color']}; border-radius: 7px; padding: 0px 6px;"
-                                     f" font-family: {UI_FONT_CSS}; font-size: 9px; font-weight: 800;")
+            self.badge.setStyleSheet(f"color: #FFFFFF; background: {style['color']}; border-radius: {sp(6)}px; padding: 0px {sp(6)}px;"
+                                     f" font-family: {UI_FONT_CSS}; font-size: {sp(9)}px; font-weight: 800;")
         self.body.setVisible(bool(m.get("content")))
         weight = 600 if style else 400
-        self.body.setStyleSheet(f"color: {text_color}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: {weight}; background: transparent;")
+        self.body.setStyleSheet(f"color: {text_color}; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; font-weight: {weight}; background: transparent;")
         accent = accent_colors()[0] if dark else QColor(accent_colors()[0]).darker(115).name()
         links = _attachment_links(m, QColor(accent).lighter(130).name() if dark else accent)
         self.links.setText(links)
         self.links.setVisible(bool(links))
-        self.links.setStyleSheet(f"font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
+        self.links.setStyleSheet(f"font-family: {UI_FONT_CSS}; font-size: {sp(11)}px; background: transparent;")
         self.thumbs.set_theme(theme)
         self.setStyleSheet("QFrame#FavRow { background: transparent; border: none; }")
         self.update()
@@ -2656,9 +2753,7 @@ class PinnedEntryBar(MessageActions, QFrame):
         super().__init__(parent)
         self.theme = theme
         self.message = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 6, 6, 8)
-        layout.setSpacing(3)
+        layout = self._outer = QVBoxLayout(self)
         head = QHBoxLayout()
         head.setSpacing(6)
         self.tag = _label(tr("pin.tag"))
@@ -2711,26 +2806,29 @@ class PinnedEntryBar(MessageActions, QFrame):
 
     def set_theme(self, theme):
         self.theme = theme
+        scale_layout(self._outer, (10, 6, 6, 8), 3)
+        self.meta.set_min_chars(8)
+        self.update_jump_hint()
         self.close_button.set_theme(theme)
         self.tag.setText(tr("pin.tag"))
         self.status_tag.setText(tr("pin.stop_out"))
         self.close_button.setToolTip(tr("pin.unpin"))
         p = pal(theme)
         a = accent_colors()[0]
-        self.tag.setStyleSheet(f"color: #FFFFFF; background: {a}; border-radius: 8px; padding: 1px 7px;"
-                               f" font-family: {UI_FONT_CSS}; font-size: 10px; font-weight: 700;")
+        self.tag.setStyleSheet(f"color: #FFFFFF; background: {a}; border-radius: {sp(8)}px; padding: {sp(1)}px {sp(7)}px;"
+                               f" font-family: {UI_FONT_CSS}; font-size: {sp(10)}px; font-weight: 700;")
         self.status_tag.setVisible(self.stopped_out)
         red_text = "#FDA4AF" if theme == "dark" else "#9F1239"
         self.status_tag.setStyleSheet(f"color: {red_text}; background: {glass_rgba('#F43F5E', 0.18)};"
-                                      f" border: 1px solid {glass_rgba('#F43F5E', 0.45)}; border-radius: 8px;"
-                                      f" padding: 0px 6px; font-family: {UI_FONT_CSS}; font-size: 9px; font-weight: 700;")
+                                      f" border: 1px solid {glass_rgba('#F43F5E', 0.45)}; border-radius: {sp(7)}px;"
+                                      f" padding: 0px {sp(6)}px; font-family: {UI_FONT_CSS}; font-size: {sp(9)}px; font-weight: 700;")
         m = self.message or {}
         ts = format_card_timestamps(m.get("timestamp")) if m else {"et_full": ""}
         self.meta.setText(" · ".join(x for x in (m.get("author_name"), ts["et_full"]) if x))
-        self.meta.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent;")
+        self.meta.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: {sp(10)}px; background: transparent;")
         self.body.setText(readable_text(m))
         body_color = p["muted"] if self.stopped_out else p["text"]
-        self.body.setStyleSheet(f"color: {body_color}; font-family: {UI_FONT_CSS}; font-size: 13px; font-weight: 600; background: transparent;")
+        self.body.setStyleSheet(f"color: {body_color}; font-family: {UI_FONT_CSS}; font-size: {sp(13)}px; font-weight: 600; background: transparent;")
         links = _attachment_links(m, QColor(a).lighter(130).name() if theme == "dark" else a)
         self.links.setText(links)
         self.links.setVisible(bool(links))
@@ -2800,9 +2898,9 @@ class ViewModeSwitch(QFrame):
         p = pal(theme)
         a = accent_colors()[0]
         self.setStyleSheet(
-            f"QFrame#ViewModeSwitch {{ background: {p['control']}; border: 1px solid {p['control_border']}; border-radius: 10px; }}"
-            f" QPushButton {{ color: {p['muted']}; background: transparent; border: none; border-radius: 8px;"
-            f" padding: 1px 7px; font-family: {UI_FONT_CSS}; font-size: 10px; min-height: 15px; }}"
+            f"QFrame#ViewModeSwitch {{ background: {p['control']}; border: 1px solid {p['control_border']}; border-radius: {sp(10)}px; }}"
+            f" QPushButton {{ color: {p['muted']}; background: transparent; border: none; border-radius: {sp(8)}px;"
+            f" padding: {sp(1)}px {sp(7)}px; font-family: {UI_FONT_CSS}; font-size: {sp(10)}px; min-height: {sp(15)}px; }}"
             f" QPushButton:hover {{ color: {p['text']}; }}"
             f" QPushButton:checked {{ color: #FFFFFF; background: {a}; font-weight: 700; }}")
         self.select(self.mode, notify=False)
@@ -2820,9 +2918,7 @@ class FavoriteChannelCard(GlassFrame):
         self.on_mode = on_mode
         self.messages = []
         self.title_text = f"#{channel_id}"
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 8, 8)
-        layout.setSpacing(6)
+        layout = self._outer = QVBoxLayout(self)
         head = QHBoxLayout()
         head.setSpacing(6)
         self.icon_label = QLabel()
@@ -2921,13 +3017,15 @@ class FavoriteChannelCard(GlassFrame):
     def set_theme(self, theme):
         self.theme = theme
         self.accent = accent_colors()[0]
+        scale_layout(self._outer, (10, 8, 8, 8), 6)
+        self.title.set_min_chars(8)
         p = pal(theme)
         self.remove_button.set_theme(theme)
         self.remove_button.setToolTip(tr("fav.remove"))
         self.empty_label.setText(tr("fav.no_messages"))
         self.mode_switch.set_theme(theme)
-        self.title.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent;")
-        self.empty_label.setStyleSheet(f"color: {p['subtle']}; font-size: 11px; background: transparent;")
+        self.title.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; font-weight: 700; background: transparent;")
+        self.empty_label.setStyleSheet(f"color: {p['subtle']}; font-size: {sp(11)}px; background: transparent;")
         style_scroll_area(self.all_scroll, theme)
         self.pin_bar.set_theme(theme)
         for layout in (self.recent_layout, self.all_layout):
@@ -2980,7 +3078,9 @@ class FavoritesSection(QFrame):
         self.cards_layout = QVBoxLayout(self.box)
         self.cards_layout.setContentsMargins(0, 0, 4, 0)
         self.cards_layout.setSpacing(8)
-        self.cards_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # A stretch, not AlignTop: an aligned layout is never taller than its size hint, which
+        # cuts off wrapped text that needs more lines than the hint assumed.
+        self.cards_layout.addStretch(1)
         self.scroll.setWidget(self.box)
         layout.addWidget(self.scroll)
         self.max_height = 320
@@ -3063,8 +3163,8 @@ class FavoritesSection(QFrame):
         p = pal(theme)
         a = accent_colors()[0]
         self.title.setStyleSheet(f"color: {a if theme == 'dark' else QColor(a).darker(120).name()};"
-                                 f" font-family: {UI_FONT_CSS}; font-size: 12px; font-weight: 700; background: transparent;")
-        self.empty_hint.setStyleSheet(f"color: {p['subtle']}; font-size: 11px; background: transparent;")
+                                 f" font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; font-weight: 700; background: transparent;")
+        self.empty_hint.setStyleSheet(f"color: {p['subtle']}; font-size: {sp(11)}px; background: transparent;")
         self.title.setText(tr("fav.title"))
         self.empty_hint.setText(tr("fav.empty_hint"))
         self.add_button.setToolTip(tr("fav.add_tip"))
@@ -3073,6 +3173,14 @@ class FavoritesSection(QFrame):
         style_scroll_area(self.scroll, theme)
         for card in self.cards.values():
             card.set_theme(theme)
+
+    def rescale(self):
+        """The text scale changed: restyle, and size every list again."""
+        self.set_theme(self.theme)
+        for card in self.cards.values():
+            card._render_rows()
+        self.fit_height()
+        QTimer.singleShot(0, self.fit_height)     # once the new wrapping is laid out
 
 
 class AddFavoriteDialog(QDialog):
@@ -3417,6 +3525,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         DiscordMessageCard.guild_icon_provider = self._guild_icon_pixmap
         self._guild_icons = {}
         set_accent(self.config.get("accent"))
+        font_scale.set_scale(self.config.get("font_scale"))      # before any card is built
         set_icon_choice(self.config.get("app_icon"))
         self.favorites = FavoritesModel(normalize_favorites(self.config.get("favorite_channels"),
                                                             self.config.get("alert_channel_ids", "")),
@@ -3535,6 +3644,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         # 一键静音 / 开启声音: same glass button; muted = accent-tinted "checked" state.
         self.sound_btn = icon_button("sound_on", "", "", self.toggle_sound, checkable=True)
         self.update_sound_button()
+        # A- / A+: text size of the message area only (the toolbar keeps its size).
+        self.font_down_btn = icon_button("text", "A−", "", lambda: self.step_font_scale(-1))
+        self.font_up_btn = icon_button("text", "A+", "", lambda: self.step_font_scale(+1))
+        self.update_font_buttons()
         self.pin_btn = icon_button("pin", "", tr("tip.pin"), lambda: None, checkable=True)
         self.pin_btn.setChecked(self._pinned)
         self.pin_btn.toggled.connect(self.set_pinned)
@@ -3543,13 +3656,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         cfg_btn = self.cfg_btn = icon_button("settings", "", tr("tip.settings"), self.show_settings)
         self.min_btn = min_btn = icon_button("minimize", "−", tr("tip.minimize"), self.minimize_to_taskbar)
         self.close_btn = close_btn = icon_button("close", "×", tr("tip.quit"), self.quit_app)
-        self.header_buttons = [self.lang_btn, self.sound_btn, self.theme_btn, self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
+        self.header_buttons = [self.lang_btn, self.sound_btn, self.theme_btn, self.font_down_btn, self.font_up_btn,
+                               self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
         self._header_tips = [(self.lang_btn, "tip.language"), (self.theme_btn, "tip.theme"), (self.pin_btn, "tip.pin"),
                              (clear_btn, "tip.clear"), (read_btn, "tip.read"), (cfg_btn, "tip.settings"),
                              (min_btn, "tip.minimize"), (close_btn, "tip.quit")]
 
         title_bar.setSpacing(HEADER_BUTTON_SPACING)
-        # avatar/icon | status dot (own slot, never over the text) | title (stretch) | 9 buttons (22px, 3px gap)
+        # avatar/icon | status dot (own slot, never over the text) | title (stretch) | 11 buttons (22px, 3px gap)
         self.title_lbl.setToolTip("Discord Monitor")
         self.status_dot.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         title_bar.addWidget(self.header_icon, 0)
@@ -3804,6 +3918,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             return
         for btn, key in self._header_tips:
             btn.setToolTip(tr(key))
+        self.update_font_buttons()
         self.update_sound_button()
         self.lang_btn.setText(SHORT_NAMES[language()])
         self.lang_btn.update()
@@ -3985,18 +4100,25 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.apply_source_filter()
 
     def update_filter_buttons_style(self):
-        qss = combo_qss(self.theme)
+        qss = combo_qss(self.theme) + f" QComboBox, QComboBox QAbstractItemView {{ font-size: {sp(11)}px; }}"
+        for widget in (getattr(self, name, None) for name in
+                       ("member_filter_combo", "server_filter_combo", "search_input", "signals_only_btn")):
+            if widget is not None:
+                widget.setFixedHeight(max(28, sp(28)))
         for combo in (getattr(self, "member_filter_combo", None), getattr(self, "server_filter_combo", None)):
             if combo is not None:
                 combo.setStyleSheet(qss)
+        for lbl in getattr(self, "filter_labels", []):
+            lbl.setStyleSheet(f"color: {pal(self.theme)['muted']}; font-family: {UI_FONT_CSS};"
+                              f" font-size: {sp(11)}px; background: transparent;")
         if getattr(self, "search_input", None) is not None:
             p, a = pal(self.theme), accent_colors()[0]
             self.search_input.setStyleSheet(
                 f"QLineEdit {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['control_border']};"
-                f" border-radius: 8px; padding: 2px 8px; font-family: {UI_FONT_CSS}; font-size: 12px; }}")
+                f" border-radius: 8px; padding: 2px 8px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}")
             self.signals_only_btn.setStyleSheet(
                 f"QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};"
-                f" border-radius: 8px; padding: 2px 10px; font-family: {UI_FONT_CSS}; font-size: 12px; }}"
+                f" border-radius: 8px; padding: 2px 10px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}"
                 f" QPushButton:hover {{ background: {p['control_hover']}; }}"
                 f" QPushButton:checked {{ background: {a}; color: #FFFFFF; border-color: {a}; font-weight: 600; }}")
 
@@ -4293,8 +4415,6 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.title_lbl.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 14px;"
                                      " font-weight: 600; letter-spacing: 0.2px; background: transparent;")
         self.market_lbl.setStyleSheet(f"color: {p['subtle']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent;")
-        for lbl in getattr(self, "filter_labels", []):
-            lbl.setStyleSheet(f"color: {p['muted']}; font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
         self.theme_btn.set_kind("sun" if self.theme == "dark" else "moon")
         for btn in self.header_buttons:
             btn.set_theme(self.theme)
@@ -4303,6 +4423,36 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.favorites_section.set_theme(self.theme)
         self.update_filter_buttons_style()
         self.update_edge_label()
+
+    def step_font_scale(self, direction: int):
+        """A- / A+: one 10% step for the message area, saved at once."""
+        value = font_scale.normalize(font_scale.scale() + direction * font_scale.STEP)
+        if value == font_scale.scale():
+            return
+        self.config["font_scale"] = font_scale.set_scale(value)
+        save_config(self.config)
+        bar = self.scroll.verticalScrollBar()
+        position = bar.value() / bar.maximum() if bar.maximum() else 0
+        self.update_filter_buttons_style()
+        self.favorites_section.rescale()
+        for i in range(self.signals_layout.count()):
+            widget = self.signals_layout.itemAt(i).widget()
+            if isinstance(widget, DiscordMessageCard):
+                widget.apply_colors()
+                if widget.thumbs is not None:
+                    widget.thumbs.set_theme(self.theme)
+        self.update_font_buttons()
+        self.apply_minimum_size()          # the filter row may need more room
+        # Same place in the list once the new heights are known.
+        QTimer.singleShot(0, lambda: bar.setValue(round(position * bar.maximum())))
+        from PyQt6.QtWidgets import QToolTip
+        QToolTip.showText(QCursor.pos(), tr("tip.font_scale", percent=font_scale.percent()), self)
+
+    def update_font_buttons(self):
+        for btn, key, limit in ((self.font_down_btn, "tip.font_smaller", font_scale.MIN_SCALE),
+                                (self.font_up_btn, "tip.font_larger", font_scale.MAX_SCALE)):
+            btn.setEnabled(font_scale.scale() != limit)
+            btn.setToolTip(tr(key, percent=font_scale.percent()))
 
     def collapse_panel(self):
         if self._compact or self._pinned or self._settings_open or self._closing:
