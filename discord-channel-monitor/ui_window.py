@@ -3292,6 +3292,26 @@ class AddFavoriteDialog(QDialog):
         painter.end()
 
 
+TOAST_SIDE_GAP = 10
+TOAST_MIN_WIDTH = 220
+
+
+def toast_column(main: QRect, avail: QRect, width: int, gap: int = TOAST_SIDE_GAP):
+    """(x, width) of the pop-up column beside the main panel: left of it when it fits, else right,
+    else squeezed into the larger free side (never narrower than TOAST_MIN_WIDTH)."""
+    if main.left() - gap - width >= avail.left():
+        return main.left() - gap - width, width
+    if main.right() + 1 + gap + width <= avail.right() + 1:
+        return main.right() + 1 + gap, width
+    left_room = main.left() - gap - avail.left()
+    right_room = avail.right() + 1 - (main.right() + 1 + gap)
+    if left_room >= right_room:
+        w = max(TOAST_MIN_WIDTH, min(width, left_room))
+        return max(avail.left(), main.left() - gap - w), w
+    w = max(TOAST_MIN_WIDTH, min(width, right_room))
+    return min(main.right() + 1 + gap, avail.right() + 1 - w), w
+
+
 class MessageToast(QWidget):
     """Separate new-message pop-up: a see-through glass window (blurred wallpaper, theme
     tint) next to the panel / edge tab. Ordinary pop-ups hide after `duration_ms`
@@ -4632,6 +4652,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         super().showEvent(event)
         self.apply_native_glass()
         QTimer.singleShot(0, self.raise_toasts)
+        self.layout_toasts(animate=False)
         if not self._compact:
             self.apply_minimum_size()
 
@@ -4980,6 +5001,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange) and self.isActiveWindow():
             QTimer.singleShot(0, self.raise_toasts)
+            self.layout_toasts(animate=False)
 
     def clear_toasts(self):
         """Close every pop-up (tray menu)."""
@@ -5001,12 +5023,17 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         width = MessageToast.SIZE[0]
         if self._compact:
             x = geo.left() + EdgeTab.WIDTH + 8 if self.is_left_dock() else geo.right() - EdgeTab.WIDTH - width - 8
-        elif self.is_left_dock():
-            x = min(self.x() + self.width() + 10, geo.right() - width - 10)
+            top = self.y()
+        elif not self.isVisible() or self.isMinimized():
+            x, width, top = geo.right() - width - 10, width, geo.top() + 10      # screen corner
         else:
-            x = max(geo.left() + 10, self.x() - width - 10)
+            x, width = toast_column(self.frameGeometry(), geo, width)
+            top = self.y()
+        for toast in stack:
+            if toast.width() != width:
+                toast.setFixedWidth(width)
         total = sum(t.height() for t in stack) + self.TOAST_GAP * (len(stack) - 1)
-        y = max(geo.top() + 10, min(self.y(), geo.bottom() - total - 10))
+        y = max(geo.top() + 10, min(top, geo.bottom() - total - 10))
         for toast in stack:
             toast.place(QPoint(x, y), animate)
             y += toast.height() + self.TOAST_GAP

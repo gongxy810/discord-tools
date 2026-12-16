@@ -255,3 +255,23 @@ class TestToastsStayOnTop(Base):
         with mock.patch.object(toast, "raise_") as raised:
             w.raise_toasts()
         raised.assert_called_once()
+
+
+class TestToastColumn(unittest.TestCase):
+    A = ui.QRect(0, 0, 1920, 1040)
+
+    def test_left_first_with_gap(self):
+        x, w = ui.toast_column(ui.QRect(1000, 50, 470, 800), self.A, 372)
+        self.assertEqual((x, w), (1000 - 10 - 372, 372))
+
+    def test_right_when_left_has_no_room(self):
+        x, w = ui.toast_column(ui.QRect(100, 50, 470, 800), self.A, 372)
+        self.assertEqual((x, w), (100 + 470 + 10, 372))
+
+    def test_squeezed_inside_screen(self):
+        small = ui.QRect(0, 0, 700, 800)
+        x, w = ui.toast_column(ui.QRect(150, 0, 400, 800), small, 372)
+        self.assertGreaterEqual(x, 0)
+        self.assertLessEqual(x + w, 700)
+        self.assertGreaterEqual(w, ui.TOAST_MIN_WIDTH)
+        self.assertLess(w, 372)
