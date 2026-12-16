@@ -85,7 +85,7 @@ class TestScaleInWindow(Base):
         self.assertEqual([self.px(x) for x in (card.body_label, card.where_label, card.time_label, card.author_label)],
                          [19, 16, 16, 19])
         self.assertEqual(self.px(fav.pin_bar.body), 21)
-        self.assertEqual(self.px(w.filter_labels[0]), 18)
+        self.assertEqual(w.filter_labels[0].font().pixelSize(), 19)      # 12px × 1.6, as in Settings
         self.assertGreater(card.sizeHint().height(), height)
         self.assertGreater(card.layout().contentsMargins().top(), margin)
         self.assertEqual([b.size() for b in w.header_buttons], sizes)
