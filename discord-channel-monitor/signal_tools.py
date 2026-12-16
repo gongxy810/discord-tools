@@ -108,7 +108,22 @@ def strip_jump_links(text: str) -> str:
 
 
 # ---------------------------------------------------------------- keyword rules
-DEFAULT_STRONG_KEYWORDS = "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC"
+# Words added in keyword set 2 (with the common misspellings). Matching is whole-word and
+# case-insensitive, so "out" never fires inside "about" / "outlook" / "without".
+KEYWORDS_V2 = ["ema", "support", "suport", "flip", "resistance", "resistence", "reject", "out"]
+DEFAULT_STRONG_KEYWORDS = "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|" + "|".join(KEYWORDS_V2)
+KEYWORDS_VERSION = 2
+
+
+def merge_new_keywords(current: str, additions=KEYWORDS_V2) -> str:
+    """Append the added defaults the user's list lacks, keeping every custom word and its order.
+    An empty list (the user turned strong keywords off) stays empty."""
+    current = str(current or "").strip().strip("|")
+    if not current:
+        return ""
+    have = {w.strip().lower() for w in current.split("|")}
+    extra = [w for w in additions if w.lower() not in have]
+    return current + ("|" + "|".join(extra) if extra else "")
 DEFAULT_NOISE_KEYWORDS = "good morning|gm|recap"
 
 

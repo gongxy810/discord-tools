@@ -275,3 +275,51 @@ class TestToastColumn(unittest.TestCase):
         self.assertLessEqual(x + w, 700)
         self.assertGreaterEqual(w, ui.TOAST_MIN_WIDTH)
         self.assertLess(w, 372)
+
+
+class TestNewKeywords(unittest.TestCase):
+    def rules(self):
+        from signal_tools import KeywordRules
+        return KeywordRules()
+
+    def test_new_words_match_case_insensitive_with_typos(self):
+        r = self.rules()
+        for text in ("EMA 21 holding", "Support at 6000", "suport 5990", "FLIP to long", "Resistance 6100",
+                     "resistence 6100", "rejected? no, REJECT at highs", "I'm out", "sizing out", "scaled out"):
+            self.assertEqual(r.classify(text), "strong", text)
+
+    def test_out_needs_a_whole_word(self):
+        r = self.rules()
+        for text in ("about the outlook", "without a doubt", "checkout later", "bout of volatility"):
+            self.assertEqual(r.classify(text), "", text)
+
+    def test_hits_reported_for_popup_and_bark(self):
+        from signal_tools import strong_hits
+        self.assertEqual(strong_hits(self.rules(), "Resistence broke, flip long, ema ok"), ["RESISTENCE", "FLIP", "EMA"])
+
+    def test_merge_keeps_custom_words(self):
+        from signal_tools import merge_new_keywords
+        merged = merge_new_keywords("ENTRY|MYWORD|support")
+        self.assertTrue(merged.startswith("ENTRY|MYWORD|support|"))
+        self.assertEqual(merged.lower().split("|").count("support"), 1)
+        for w in ("ema", "suport", "flip", "resistance", "resistence", "reject", "out"):
+            self.assertIn(w, merged.split("|"))
+        self.assertEqual(merge_new_keywords(""), "")
+        self.assertEqual(merge_new_keywords(merged), merged)
+
+    def test_saved_config_migrated_once_and_rest_preserved(self):
+        import json, tempfile, os
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.json")
+            with open(path, "w") as f:
+                json.dump({"strong_keywords": "ENTRY|MYWORD", "font_scale": 1.3, "bark_group": "g", "window_width": 500}, f)
+            with mock.patch.object(ui, "CONFIG_PATH", path), mock.patch.object(ui, "get_default_discord_token", return_value=""):
+                cfg = ui.load_config()
+                self.assertTrue(cfg["strong_keywords"].startswith("ENTRY|MYWORD|"))
+                self.assertIn("resistence", cfg["strong_keywords"])
+                self.assertEqual((cfg["font_scale"], cfg["bark_group"]), (1.3, "g"))
+                cfg["strong_keywords"] = "ENTRY|MYWORD"           # user removes the new words later
+                with open(path, "w") as f:
+                    json.dump(cfg, f)
+                self.assertEqual(ui.load_config()["strong_keywords"], "ENTRY|MYWORD")
