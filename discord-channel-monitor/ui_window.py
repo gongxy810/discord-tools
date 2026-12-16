@@ -1,3 +1,4 @@
+import time
 import sys
 import json
 import os
@@ -66,7 +67,7 @@ HISTORY_DB_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/history
 BARK_LOG_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/bark.log")
 NY_TZ = ZoneInfo("America/New_York")
 MIN_WINDOW_WIDTH = 440
-HEADER_BUTTON_SIZE = 22      # 11 round header buttons; compact so the avatar + name keep their room
+HEADER_BUTTON_SIZE = 22      # 12 round header buttons; compact so the avatar + name keep their room
 HEADER_BUTTON_SPACING = 3     # full "Discord Monitor" title / account name + 8 header buttons (Segoe UI: ~437px)
 MIN_WINDOW_HEIGHT = 360
 DEFAULT_WINDOW_SIZE = (440, 640)
@@ -407,6 +408,22 @@ def bark_alert(message: dict, names, rules: KeywordRules, template: str, favorit
                                extract_contract(text), status, message_et_time(message), template,
                                trigger=trigger, favorite=favorite, focus=words[0] if words else "")
     return title, body, link, speaker_avatar_url(message)
+
+
+class FilterPopup(QFrame):
+    """Drop-down panel under the funnel button. Qt.Popup closes it on an outside click or Esc;
+    the combo lists and the text box inside it keep it open."""
+    closed = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("FilterPopup")
+        self.closed_at = 0.0
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.closed_at = time.monotonic()
+        self.closed.emit()
 
 
 class HeaderAvatar(QWidget):
@@ -3689,6 +3706,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.font_down_btn = icon_button("text", "A−", "", lambda: self.step_font_scale(-1))
         self.font_up_btn = icon_button("text", "A+", "", lambda: self.step_font_scale(+1))
         self.update_font_buttons()
+        self.filter_btn = icon_button("filter", "", tr("tip.filter"), self.toggle_filter_popup)
         self.pin_btn = icon_button("pin", "", tr("tip.pin"), lambda: None, checkable=True)
         self.pin_btn.setChecked(self._pinned)
         self.pin_btn.toggled.connect(self.set_pinned)
@@ -3698,13 +3716,13 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.min_btn = min_btn = icon_button("minimize", "−", tr("tip.minimize"), self.minimize_to_taskbar)
         self.close_btn = close_btn = icon_button("close", "×", tr("tip.quit"), self.quit_app)
         self.header_buttons = [self.lang_btn, self.sound_btn, self.theme_btn, self.font_down_btn, self.font_up_btn,
-                               self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
-        self._header_tips = [(self.lang_btn, "tip.language"), (self.theme_btn, "tip.theme"), (self.pin_btn, "tip.pin"),
+                               self.filter_btn, self.pin_btn, clear_btn, read_btn, cfg_btn, min_btn, close_btn]
+        self._header_tips = [(self.lang_btn, "tip.language"), (self.theme_btn, "tip.theme"), (self.filter_btn, "tip.filter"), (self.pin_btn, "tip.pin"),
                              (clear_btn, "tip.clear"), (read_btn, "tip.read"), (cfg_btn, "tip.settings"),
                              (min_btn, "tip.minimize"), (close_btn, "tip.quit")]
 
         title_bar.setSpacing(HEADER_BUTTON_SPACING)
-        # avatar/icon | status dot (own slot, never over the text) | title (stretch) | 11 buttons (22px, 3px gap)
+        # avatar/icon | status dot (own slot, never over the text) | title (stretch) | 12 buttons (22px, 3px gap)
         self.title_lbl.setToolTip("Discord Monitor")
         self.status_dot.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         title_bar.addWidget(self.header_icon, 0)
@@ -3784,10 +3802,23 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         filters_box.addLayout(row_q)
         self.reload_filter_options()
 
+        # The four filters live in a drop-down under the header's funnel button, not in the layout.
+        self.filter_popup = FilterPopup(self)
         self.filter_pill = GlassPill(theme=self.theme)
         self.filter_pill.setLayout(filters_box)
-        card_layout.addWidget(self.filter_pill)
+        self.filter_reset_btn = QPushButton(tr("filter.reset"))
+        self.filter_reset_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.filter_reset_btn.clicked.connect(self.reset_filters)
+        popup_layout = QVBoxLayout(self.filter_popup)
+        popup_layout.setContentsMargins(8, 8, 8, 8)
+        popup_layout.setSpacing(6)
+        popup_layout.addWidget(self.filter_pill)
+        popup_layout.addWidget(self.filter_reset_btn, 0, Qt.AlignmentFlag.AlignRight)
+        self.filter_popup.setFixedWidth(340)
+        self.filter_popup.closed.connect(lambda: self.filter_btn.setChecked(False))
+        self.filter_btn.setCheckable(True)
         self.update_filter_buttons_style()
+        self.update_filter_state()
 
         # ⭐ 收藏频道: below the filters, above the message stream.
         self.favorites_section = FavoritesSection(self.theme, on_add=self.prompt_add_favorite,
@@ -3979,6 +4010,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.search_input.setPlaceholderText(tr("filter.search_ph"))
         self.signals_only_btn.setText(tr("filter.signals_only"))
         self.signals_only_btn.setToolTip(tr("filter.signals_only_tip"))
+        self.filter_reset_btn.setText(tr("filter.reset"))
         self.retranslate_tray()
         for combo in (self.member_filter_combo, self.server_filter_combo):
             if combo.count():
@@ -4198,7 +4230,49 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         query = self.search_input.text().strip().lower() if getattr(self, "search_input", None) is not None else ""
         return not query or all(word in card.search_text() for word in query.split())
 
+    def filters_active(self) -> bool:
+        return (getattr(self, "member_filter", "ALL") != "ALL" or getattr(self, "server_filter", "ALL") != "ALL"
+                or bool(self.search_input.text().strip()) or self.signals_only_btn.isChecked())
+
+    def update_filter_state(self):
+        """Funnel badge + Reset button follow whether any filter is on."""
+        active = self.filters_active()
+        self.filter_btn.badge = active
+        self.filter_btn.update()
+        self.filter_reset_btn.setEnabled(active)
+
+    def reset_filters(self):
+        """Clear all four filters (the popup stays open)."""
+        for combo in (self.member_filter_combo, self.server_filter_combo):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+        self.search_input.clear()
+        self.signals_only_btn.setChecked(False)
+        self._filter_combo_changed()
+
+    def toggle_filter_popup(self, *_):
+        if self.filter_popup.isVisible():
+            self.filter_popup.close()
+            return
+        if time.monotonic() - self.filter_popup.closed_at < 0.25:   # this very click just closed it
+            self.filter_btn.setChecked(False)
+            return
+        p = pal(self.theme)
+        self.filter_popup.setStyleSheet(
+            f"FilterPopup {{ background: {p['popup']}; border: 1px solid {p['control_border']}; border-radius: 12px; }}")
+        self.filter_reset_btn.setStyleSheet(
+            f"QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};"
+            f" border-radius: 8px; padding: 3px 12px; font-size: {sp(11)}px; }}"
+            f" QPushButton:hover {{ background: {p['control_hover']}; }} QPushButton:disabled {{ color: {p['muted']}; }}")
+        self.filter_popup.adjustSize()
+        anchor = self.filter_btn.mapToGlobal(QPoint(self.filter_btn.width(), self.filter_btn.height() + 4))
+        self.filter_popup.move(anchor.x() - self.filter_popup.width(), anchor.y())
+        self.filter_popup.show()
+        self.filter_btn.setChecked(True)
+
     def apply_source_filter(self):
+        self.update_filter_state()
         for i in range(self.signals_layout.count()):
             item = self.signals_layout.itemAt(i)
             w = item.widget() if item else None

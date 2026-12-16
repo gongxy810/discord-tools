@@ -333,11 +333,12 @@ class GlassPill(QFrame):
 class GlassIconButton(QPushButton):
     """Round translucent glass button with a monochrome vector glyph."""
     KINDS = ("clear", "read", "pin", "settings", "minimize", "close", "sun", "moon", "plus", "text",
-             "sound_on", "sound_off")
+             "sound_on", "sound_off", "filter")
 
     def __init__(self, kind: str, text: str = "", tooltip: str = "", parent=None, theme="dark", size=26):
         super().__init__(text, parent)
         self.kind = kind
+        self.badge = False             # small accent dot (e.g. a filter is active)
         self.theme = theme
         self._hover = False
         self.setFixedSize(size, size)
@@ -406,6 +407,21 @@ class GlassIconButton(QPushButton):
                 check.lineTo(c.x() - 2.0 * u + dx, c.y() + 2.8 * u)
                 check.lineTo(c.x() + 3.0 * u + dx, c.y() - 3.0 * u)
                 painter.drawPath(check)
+        elif k == "filter":
+            # funnel
+            funnel = QPainterPath()
+            funnel.moveTo(c.x() - 5.5 * u, c.y() - 4.5 * u)
+            funnel.lineTo(c.x() + 5.5 * u, c.y() - 4.5 * u)
+            funnel.lineTo(c.x() + 1.2 * u, c.y() + 0.5 * u)
+            funnel.lineTo(c.x() + 1.2 * u, c.y() + 5.0 * u)
+            funnel.lineTo(c.x() - 1.2 * u, c.y() + 3.6 * u)
+            funnel.lineTo(c.x() - 1.2 * u, c.y() + 0.5 * u)
+            funnel.closeSubpath()
+            painter.drawPath(funnel)
+            if self.badge:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(accent_colors()[0]))
+                painter.drawEllipse(QPointF(r.right() - 3.5 * u, r.top() + 3.5 * u), 3.0 * u, 3.0 * u)
         elif k == "plus":
             painter.drawLine(QPointF(c.x() - 5 * u, c.y()), QPointF(c.x() + 5 * u, c.y()))
             painter.drawLine(QPointF(c.x(), c.y() - 5 * u), QPointF(c.x(), c.y() + 5 * u))

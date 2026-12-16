@@ -347,6 +347,86 @@ def cmd_fetch(a) -> int:
     return 0
 
 
+def cmd_export_forum(a) -> int:
+    import discord_api
+    import forum_export
+    target = a.channel_id_opt or a.channel_id
+    if not target:
+        print('{"error":"pass the forum channel: export-forum <channel> or --channel-id ID"}', file=sys.stderr)
+        return 2
+    forum_id = _resolve_channel(target, _load_config())
+    try:
+        token = discord_api.get_token()
+    except Exception as e:
+        print(f'{{"error":"get_token failed: {e}"}}', file=sys.stderr)
+        return 1
+    try:
+        manifest = forum_export.export_forum(
+            forum_id, a.out, token,
+            download=not a.no_attachments, max_threads=a.max_threads,
+        )
+    except Exception as e:
+        print(json.dumps({"error": f"export failed: {e}"}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps({
+        "out": str(Path(a.out).resolve()),
+        "manifest": str((Path(a.out) / "export_manifest.json").resolve()),
+        "forum": manifest["forum"]["name"],
+        "threads": manifest["thread_count"],
+        "active": manifest["active_count"],
+        "archived": manifest["archived_count"],
+        "failed_threads": manifest["failed_threads"],
+        "failed_attachments": manifest["failed_attachments"],
+    }, ensure_ascii=False, indent=2))
+    return 0 if not manifest["failed_threads"] else 3
+
+
+def _ymd(s: str):
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {s!r}")
+
+
+def cmd_export_history(a) -> int:
+    import discord_api
+    import history_export
+    if not a.guild_id and not a.channel_ids:
+        print('{"error":"pass --guild-id and/or --channel-id"}', file=sys.stderr)
+        return 2
+    if a.to_date < a.from_date:
+        print('{"error":"--to-date is before --from-date"}', file=sys.stderr)
+        return 2
+    cfg = _load_config()
+    guild_id = _resolve_guild(a.guild_id, cfg) if a.guild_id else None
+    channel_ids = list(dict.fromkeys(_resolve_channel(c, cfg) for c in a.channel_ids or []))
+    out = a.out or f"exported_history_{a.from_date.isoformat()}_to_{a.to_date.isoformat()}"
+    try:
+        token = discord_api.get_token()
+    except Exception as e:
+        print(f'{{"error":"get_token failed: {e}"}}', file=sys.stderr)
+        return 1
+    try:
+        m = history_export.export_history(
+            token, out, a.from_date, a.to_date, guild_id=guild_id, channel_ids=channel_ids,
+            author_id=a.author_id, download=not a.no_attachments,
+        )
+    except Exception as e:
+        print(json.dumps({"error": f"export failed: {e}"}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    s = m["stats"]
+    print(json.dumps({
+        "out": str(Path(out).resolve()),
+        "window_et": f"{a.from_date} 00:00:00 → {a.to_date} 23:59:59 America/New_York",
+        "window_utc": m["params"]["window_utc"],
+        "author_id": a.author_id,
+        **{k: s[k] for k in ("channels_read", "threads_read", "channels_with_messages", "channels_no_access",
+                             "channels_failed", "messages", "attachments", "attachments_downloaded",
+                             "attachments_skipped_existing", "attachments_failed")},
+    }, ensure_ascii=False, indent=2))
+    return 3 if s["channels_failed"] or s["attachments_failed"] else 0
+
+
 def cmd_search(a) -> int:
     import discord_api
     cfg = _load_config()
@@ -642,6 +722,27 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-y", "--yes", action="store_true", help="confirm deletion without prompt")
     sp.add_argument("--delay", type=float, default=0.5, help="delay in seconds between deletes (default 0.5)")
     sp.set_defaults(handler=cmd_delete)
+
+    sp = sub.add_parser("export-forum", help="export every post + attachment of a forum channel (type 15) to a local folder")
+    sp.add_argument("channel_id", nargs="?", default=None, help="forum channel alias or numeric id")
+    sp.add_argument("--channel-id", dest="channel_id_opt", metavar="ID", help="forum channel id (same as the positional argument)")
+    sp.add_argument("--out", default="exported_forum", help="output directory (default: ./exported_forum)")
+    sp.add_argument("--no-attachments", action="store_true", help="write post.md / manifest only, skip downloads")
+    sp.add_argument("--max-threads", type=int, help="export only the N oldest posts (for a quick test)")
+    sp.set_defaults(handler=cmd_export_forum)
+
+    sp = sub.add_parser(
+        "export-history", aliases=["export-range"],
+        help="export all messages + attachments in a US-Eastern date range (guild and/or channels)")
+    sp.add_argument("--guild-id", metavar="ID", help="every readable text/announcement/forum channel and thread in this server")
+    sp.add_argument("--channel-id", dest="channel_ids", metavar="ID", nargs="+",
+                    help="specific channels, forums or threads (aliases ok)")
+    sp.add_argument("--from-date", type=_ymd, required=True, metavar="YYYY-MM-DD", help="first day, 00:00:00 ET")
+    sp.add_argument("--to-date", type=_ymd, required=True, metavar="YYYY-MM-DD", help="last day, through 23:59:59 ET")
+    sp.add_argument("--author-id", metavar="ID", help="keep only this author's messages")
+    sp.add_argument("--out", help="output folder (default: exported_history_<from>_to_<to>)")
+    sp.add_argument("--no-attachments", action="store_true", help="record attachments without downloading them")
+    sp.set_defaults(handler=cmd_export_history)
 
     sub.add_parser("channels", help="list configured channel/guild/author aliases").set_defaults(handler=cmd_channels)
 

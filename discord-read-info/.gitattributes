@@ -1,0 +1,2 @@
+# Keep exported data byte-for-byte
+exported_*/** -text

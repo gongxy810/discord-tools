@@ -241,7 +241,7 @@ class TestUnreadCount(unittest.TestCase):
         w.resize(ui.MIN_WINDOW_WIDTH, ui.MIN_WINDOW_HEIGHT)
         w.show()
         self.app.processEvents()
-        self.assertEqual(len(w.header_buttons), 11)
+        self.assertEqual(len(w.header_buttons), 12)
         self.assertEqual(w.title_lbl.elided_text(), "Discord Monitor")
         self.assertGreaterEqual(w.header_buttons[0].geometry().left(), w.title_lbl.geometry().right())
 
