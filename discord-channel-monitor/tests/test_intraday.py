@@ -65,8 +65,8 @@ class TestSignalTools(unittest.TestCase):
 
     def test_message_link(self):
         self.assertEqual(st.message_link({"id": "3", "channel_id": "2", "guild_id": "1"}),
-                         "discord://discord.com/channels/1/2/3")
-        self.assertEqual(st.message_link({"id": "3", "channel_id": "2"}), "discord://discord.com/channels/@me/2/3")
+                         "discord://-/channels/1/2/3")
+        self.assertEqual(st.message_link({"id": "3", "channel_id": "2"}), "discord://-/channels/@me/2/3")
         self.assertEqual(st.message_link({"channel_id": "2"}), "")
 
     def test_keyword_rules(self):
@@ -120,18 +120,18 @@ class TestCardActions(IntradayCase):
         self.assertEqual(texts, ["复制正文", "复制合约 SPX 7070p", "在 Discord 中打开"])
         menu.actions()[0].trigger()
         self.assertEqual(QApplication.clipboard().text(), card.body_text())
-        with patch.object(ui.QDesktopServices, "openUrl", return_value=True) as open_url:
+        with patch.object(ui, "launch_discord", return_value=True) as launch:
             release = QMouseEvent(QEvent.Type.MouseButtonRelease, QPointF(2, 2), QPointF(2, 2),
                                   Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
             self.assertTrue(card.eventFilter(card.time_label, release))
-        self.assertEqual(open_url.call_args[0][0].toString(), "discord://discord.com/channels/777/555/901")
+        self.assertEqual(launch.call_args[0][0], "discord://-/channels/777/555/901")
 
     def test_toast_uses_readable_text_and_opens_link(self):
         w = self.window()
         w.handle_incoming_signal(member_msg(2, "QQQ 645c <@424242>"))
         toast = w._active_toast
         self.assertEqual(toast.parsed["content"], "QQQ 645c @user")
-        self.assertEqual(st.message_link(toast.parsed), "discord://discord.com/channels/777/555/902")
+        self.assertEqual(st.message_link(toast.parsed), "discord://-/channels/777/555/902")
         texts = [a.text() for a in ui.message_menu(toast, toast.parsed, toast.parsed["content"]).actions()]
         self.assertIn("复制合约 QQQ 645c", texts)
 

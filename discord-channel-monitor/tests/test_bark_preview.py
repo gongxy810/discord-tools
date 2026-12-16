@@ -56,7 +56,8 @@ class TestBarkPreview(WindowCase):
         for key, (title, source) in expected.items():
             preview = self.pick(dialog, key)
             self.assertEqual((preview.title_label.text(), preview.source), (title, source), key)
-            self.assertIn(preview.payload["url"], preview.body_label.text())
+            self.assertTrue(preview.payload["url"].startswith("https://discord.com/channels/"))
+            self.assertNotIn("discord.com", preview.body_label.text())
             self.assertFalse(preview.icon_label.pixmap().isNull())
             self.assertNotIn("device_key", preview.payload)
         self.assertIn("off", preview.note_label.text())

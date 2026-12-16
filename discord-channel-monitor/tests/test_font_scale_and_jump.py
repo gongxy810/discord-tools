@@ -1,0 +1,239 @@
+"""Message text scale (A- / A+) and click-to-open in Discord. Offline: nothing is launched."""
+import unittest
+from unittest import mock
+
+import font_scale
+import signal_tools as st
+
+try:
+    from test_signals_toast_settings import WindowCase
+except ImportError:
+    from tests.test_signals_toast_settings import WindowCase
+import ui_window as ui
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QLabel
+
+LEFT = Qt.MouseButton.LeftButton
+FAV = "1100000000000000900"
+LINK = "https://discord.com/channels/777/123/5"
+
+
+def msg(i, channel="123", content="SPX 7000c @ 2.10", guild="777", **extra):
+    return dict({"id": str(i), "channel_id": channel, "guild_id": guild, "content": content,
+                 "timestamp": "2026-01-02T15:04:05+00:00",
+                 "author": {"id": "42", "username": "someone"}, "embeds": [], "attachments": []}, **extra)
+
+
+class TestScaleValue(unittest.TestCase):
+    def tearDown(self):
+        font_scale.set_scale(1.0)
+
+    def test_normalize(self):
+        for raw, want in ((1, 1.0), ("1.2", 1.2), (1.26, 1.3), (0.1, 0.8), (9, 1.6), (None, 1.0), ("x", 1.0),
+                          (float("nan"), 1.0), (float("inf"), 1.6), ([], 1.0)):
+            self.assertEqual(font_scale.normalize(raw), want, raw)
+
+    def test_ten_percent_steps_cover_the_range(self):
+        value, seen = font_scale.set_scale(0.8), []
+        while value not in seen:
+            seen.append(value)
+            value = font_scale.set_scale(value + font_scale.STEP)
+        self.assertEqual(seen, [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6])
+
+
+class Base(WindowCase):
+    def setUp(self):
+        self.addCleanup(font_scale.set_scale, 1.0)
+        patcher = mock.patch.object(ui, "launch_discord", return_value=True)
+        self.launch = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def window(self, **cfg):
+        w = self.make_window(active_hours_enabled=False, favorite_channels=[{"channel_id": FAV}], **cfg)
+        self.addCleanup(lambda: [t.close() for t in w.toast_stack()])
+        w._loading_history = False
+        return w
+
+    @staticmethod
+    def cards(w):
+        items = (w.signals_layout.itemAt(i).widget() for i in range(w.signals_layout.count()))
+        return [c for c in items if isinstance(c, ui.DiscordMessageCard)]
+
+
+class TestScaleInWindow(Base):
+    def px(self, label):
+        label.ensurePolished()
+        return label.font().pixelSize()
+
+    def test_buttons_scale_messages_not_toolbar_and_save(self):
+        w = self.window()
+        w.resize(520, 760)
+        w.handle_incoming_signal(msg(1, content="BTO SPX 7000c @ 2.10 " * 8))
+        w.handle_incoming_signal(msg(2, channel=FAV))
+        w.show()
+        card, fav = self.cards(w)[0], w.favorites_section.cards[FAV]
+        sizes = [b.size() for b in w.header_buttons]
+        title = self.px(w.title_lbl)
+        height, margin = card.sizeHint().height(), card.layout().contentsMargins().top()
+        for _ in range(6):
+            w.font_up_btn.click()
+        self.assertEqual(w.config["font_scale"], 1.6)
+        self.assertEqual(self.saved[-1]["font_scale"], 1.6)
+        self.assertEqual([self.px(x) for x in (card.body_label, card.where_label, card.time_label, card.author_label)],
+                         [19, 16, 16, 19])
+        self.assertEqual(self.px(fav.pin_bar.body), 21)
+        self.assertEqual(self.px(w.filter_labels[0]), 18)
+        self.assertGreater(card.sizeHint().height(), height)
+        self.assertGreater(card.layout().contentsMargins().top(), margin)
+        self.assertEqual([b.size() for b in w.header_buttons], sizes)
+        self.assertEqual(self.px(w.title_lbl), title)
+        self.assertFalse(w.font_up_btn.isEnabled())
+        self.assertIn("160", w.font_down_btn.toolTip())
+        w.font_down_btn.click()
+        self.assertTrue(w.font_up_btn.isEnabled())
+        self.assertEqual(w.config["font_scale"], 1.5)
+
+    def test_saved_scale_is_restored_and_bad_values_are_ignored(self):
+        w = self.window(font_scale=1.4)
+        w.handle_incoming_signal(msg(1))
+        self.assertEqual(self.px(self.cards(w)[0].body_label), 17)
+        self.window(font_scale="broken")
+        self.assertEqual(font_scale.scale(), 1.0)
+
+    def test_nothing_is_cut_off_at_any_scale(self):
+        w = self.window()
+        w.resize(w.minimumWidth(), 760)
+        w.handle_incoming_signal(msg(1, content="BTO SPX 7000c @ 2.10, stop below 1.60, small size " * 4))
+        w.handle_incoming_signal(msg(2, channel=FAV, content="BTO SPX 7000c @ 2.10, stop below 1.60 " * 4))
+        w.show()
+        for value in (0.8, 1.0, 1.3, 1.6):
+            font_scale.set_scale(value - 0.1 if value > 0.8 else 0.9)
+            w.step_font_scale(1 if value > 0.8 else -1)
+            for _ in range(5):
+                QApplication.processEvents()
+            self.assertLessEqual(self.cards(w)[0].width(), w.scroll.viewport().width())
+            for label in w.signals_container.findChildren(QLabel) + w.favorites_section.findChildren(QLabel):
+                if label.isVisible() and label.text() and not isinstance(label, ui.ImageThumb):
+                    need = label.heightForWidth(label.width()) if label.wordWrap() else label.fontMetrics().height()
+                    self.assertGreaterEqual(label.height(), need, (value, label.text()[:30]))
+
+
+class TestLinks(unittest.TestCase):
+    def test_both_link_forms(self):
+        self.assertEqual(st.message_link(msg(5)), "discord://-/channels/777/123/5")
+        self.assertEqual(st.web_message_link(msg(5)), LINK)
+        for bad in (None, {}, {"id": "5"}, {"id": "x", "channel_id": "1"}):
+            self.assertEqual((st.message_link(bad), st.web_message_link(bad)), ("", ""))
+
+    def test_strip_jump_links(self):
+        for text, want in ((f"TRIM {LINK}", "TRIM"), (f"a <{LINK}> b", "a b"), (f"see [this entry]({LINK}) now", "see this entry now"),
+                           (f"line 1\n{LINK}\nline 3", "line 1\n\nline 3"), (LINK, ""), ("https://discord.com/channels/@me/1/2", ""),
+                           ("https://example.com/a  b", "https://example.com/a  b"), ("https://discord.com/invite/x", "https://discord.com/invite/x")):
+            self.assertEqual(st.strip_jump_links(text), want)
+
+
+class TestJump(Base):
+    def wait(self):
+        QTest.qWait(QApplication.doubleClickInterval() + 80)
+
+    def test_click_anywhere_opens_the_message_once(self):
+        w = self.window()
+        w.resize(520, 760)
+        w.handle_incoming_signal(msg(5))
+        w.handle_incoming_signal(msg(6, channel=FAV))
+        w.handle_incoming_signal(msg(7, channel=FAV, content="TRIM half here"))
+        w.show()
+        card = self.cards(w)[0]
+        fav = w.favorites_section.cards[FAV]
+        row = fav.recent_layout.itemAt(0).widget()
+        targets = [(card.body_label, "123/5"), (card.author_label, "123/5"), (card, "123/5"),
+                   (fav.pin_bar.body, f"{FAV}/6"), (row.body, f"{FAV}/7")]
+        for widget, path in targets:
+            self.launch.reset_mock()
+            self.assertEqual(widget.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+            QTest.mouseClick(widget, LEFT, pos=QPoint(3, 3))
+            self.wait()
+            self.assertEqual(self.launch.call_args_list, [mock.call(f"discord://-/channels/777/{path}")], widget)
+        self.assertIn("Discord", card.toolTip())
+
+    def test_double_click_copies_without_jumping(self):
+        w = self.window()
+        w.handle_incoming_signal(msg(5))
+        w.show()
+        body = self.cards(w)[0].body_label
+        with mock.patch.object(ui.CopiedBadge, "flash"):
+            QTest.mouseClick(body, LEFT)
+            QTest.mouseDClick(body, LEFT)
+            QTest.mouseRelease(body, LEFT)
+        self.assertEqual(QApplication.clipboard().text(), "SPX 7000c")
+        self.wait()
+        self.launch.assert_not_called()
+
+    def test_drag_right_click_and_buttons_do_not_jump(self):
+        w = self.window()
+        w.resize(520, 760)
+        w.handle_incoming_signal(msg(5, content="BTO SPX 7000c @ 2.10 small size", attachments=[
+            {"url": "https://example.com/plan.pdf", "filename": "plan.pdf", "content_type": "application/pdf"}]))
+        w.handle_incoming_signal(msg(6, channel=FAV))
+        w.show()
+        card = self.cards(w)[0]
+        QTest.mousePress(card.body_label, LEFT, pos=QPoint(3, 5))
+        QTest.mouseRelease(card.body_label, LEFT, pos=QPoint(90, 5))
+        with mock.patch.object(ui.QDesktopServices, "openUrl", return_value=True) as open_url:
+            QTest.mouseClick(card.link_buttons[0], LEFT)
+        open_url.assert_called_once()
+        QTest.mousePress(card.body_label, Qt.MouseButton.RightButton)
+        QTest.mouseRelease(card.body_label, Qt.MouseButton.RightButton)
+        QTest.mouseClick(w.favorites_section.cards[FAV].pin_bar.close_button, LEFT)
+        self.wait()
+        self.launch.assert_not_called()
+
+    def test_missing_ids_degrade_quietly(self):
+        card = ui.DiscordMessageCard({"content": "old note", "channel_id": "", "author": {}})
+        self.addCleanup(card.deleteLater)
+        self.assertEqual((card.toolTip(), card.cursor().shape()), ("", Qt.CursorShape.ArrowCursor))
+        QTest.mouseClick(card.body_label, LEFT)
+        self.assertFalse(ui.open_message_link(card.message))
+        self.wait()
+        self.launch.assert_not_called()
+
+    def test_old_history_without_server_id_uses_the_name_cache(self):
+        w = self.window()
+        w.names.learn_from_message(msg(1))
+        self.assertTrue(ui.open_message_link(msg(5, guild=None)))
+        self.launch.assert_called_once_with("discord://-/channels/777/123/5")
+
+    def test_browser_fallback_without_discord_app(self):
+        self.launch.return_value = False
+        with mock.patch.object(ui.QDesktopServices, "openUrl", return_value=True) as open_url:
+            self.assertTrue(ui.open_message_link(msg(5)))
+        self.assertEqual(open_url.call_args[0][0].toString(), LINK)
+
+    def test_raw_links_are_hidden_in_the_list(self):
+        w = self.window()
+        w.handle_incoming_signal(msg(5, content=f"TRIM SPX 7000c {LINK}"))
+        w.handle_incoming_signal(msg(6, content=LINK))
+        newest, older = self.cards(w)
+        self.assertEqual(older.body_label.text(), "TRIM SPX 7000c")
+        self.assertEqual(newest.body_label.text(), ui.tr("card.jump_link"))
+        self.assertIn(LINK, older.message["content"])          # the stored message is untouched
+
+
+class TestLaunch(unittest.TestCase):
+    def test_windows_gets_the_link_and_errors_are_contained(self):
+        import winreg
+        with mock.patch.object(ui.sys, "platform", "win32"), mock.patch.object(winreg, "OpenKey") as key, \
+                mock.patch.object(ui.os, "startfile", create=True) as start:
+            self.assertTrue(ui.launch_discord("discord://-/channels/1/2/3"))
+            start.assert_called_once_with("discord://-/channels/1/2/3")
+            start.side_effect = OSError("no app")
+            self.assertFalse(ui.launch_discord("discord://-/channels/1/2/3"))
+            start.reset_mock(side_effect=True)
+            key.side_effect = OSError("not registered")
+            self.assertFalse(ui.launch_discord("discord://-/channels/1/2/3"))
+            start.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
