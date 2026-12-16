@@ -1,6 +1,7 @@
 """Filters live in a drop-down under the header's funnel button."""
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -60,14 +61,31 @@ class TestFilterPopup(WindowCase):
         w._filter_apply_timer.timeout.emit()
         self.assertEqual(calls, [1])
 
-    def test_popup_is_glass_not_plain_white(self):
+    def test_popup_matches_the_settings_dialog(self):
+        for theme in ("light", "dark"):
+            w = self.make_window(theme=theme)
+            w.show()
+            w.toggle_filter_popup()
+            dialog = ui.SettingsDialog(w, dict(w.config))
+            dialog.ensurePolished()
+            pairs = ((w.filter_labels[0], dialog.row_labels["dock"]), (w.member_filter_combo, dialog.dock_combo),
+                     (w.search_input, dialog.filter_input), (w.filter_reset_btn, dialog.cancel_btn))
+            for mine, theirs in pairs:
+                for widget in (mine, theirs):
+                    widget.ensurePolished()
+                self.assertEqual(mine.font().pixelSize(), theirs.font().pixelSize())
+                self.assertEqual(mine.sizeHint().height(), theirs.sizeHint().height())
+            self.assertIn(ui.dialog_qss(theme), w.filter_popup.styleSheet())
+            self.assertEqual(w.filter_popup.RADIUS, dialog.RADIUS)
+            self.assertTrue(w.filter_popup.windowFlags() & ui.Qt.WindowType.NoDropShadowWindowHint)
+
+    def test_popup_paints_the_blurred_wallpaper_like_settings(self):
         w = self.make_window()
         w.show()
-        w.toggle_filter_popup()
-        self.assertTrue(w.filter_popup.testAttribute(ui.Qt.WidgetAttribute.WA_TranslucentBackground))
-        self.assertEqual(w.filter_popup.theme, w.theme)
-        self.assertIn("border-radius: 12px", w.search_input.styleSheet())
-        self.assertIn("border-radius: 12px", w.filter_reset_btn.styleSheet())
+        with patch.object(ui.win_glass, "is_blurred", return_value=True), patch.object(ui, "paint_glass") as paint:
+            w.filter_popup.grab()
+        calls = [c for c in paint.call_args_list if c.kwargs.get("widget") is w.filter_popup]
+        self.assertTrue(calls and calls[0].kwargs["blurred"])
 
     def test_logo_follows_font_scale_within_bounds(self):
         w = self.make_window()

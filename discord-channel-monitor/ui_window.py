@@ -410,23 +410,41 @@ def bark_alert(message: dict, names, rules: KeywordRules, template: str, favorit
     return title, body, link, speaker_avatar_url(message)
 
 
-class FilterPopup(QFrame):
-    """Drop-down panel under the funnel button. Qt.Popup closes it on an outside click or Esc;
-    the combo lists and the text box inside it keep it open."""
-    closed = pyqtSignal()
+def scaled_qss(qss: str) -> str:
+    """A style sheet with every font size multiplied by the A- / A+ scale."""
+    return re.sub(r"font-size: (\d+)px", lambda m: f"font-size: {sp(int(m.group(1)))}px", qss)
 
-    def __init__(self, parent=None):
-        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+
+class FilterPopup(QFrame):
+    """Drop-down panel under the funnel button, drawn and styled exactly like SettingsDialog.
+    Qt.Popup closes it on an outside click or Esc; its combo lists and text box keep it open."""
+    closed = pyqtSignal()
+    RADIUS = GLASS_RADIUS
+
+    def __init__(self, parent=None, theme="dark"):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)      # the system shadow is a square box
         self.setObjectName("FilterPopup")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.theme = "dark"
+        self.theme = theme
         self.closed_at = 0.0
 
+    def set_theme(self, theme):
+        """The Settings style sheet, with its text sizes following A- / A+."""
+        self.theme = theme
+        own = "QFrame#FilterPopup { background: transparent; border: none; }"
+        self.setStyleSheet(scaled_qss(dialog_qss(theme) + own))
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        win_glass.apply(self, self.theme)
+
     def paintEvent(self, event):
-        """Same glass as the panel and Settings: rounded, theme tinted, hairline edge."""
         painter = QPainter(self)
-        paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), GLASS_RADIUS * 0.8,
-                    self.theme, blurred=False)
+        paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                    win_glass.outer_radius(self, self.RADIUS), self.theme, blurred=win_glass.is_blurred(self),
+                    widget=self)
         painter.end()
 
     def hideEvent(self, event):
@@ -3770,15 +3788,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.recover_btn.hide()
         card_layout.addWidget(self.recover_btn)
 
-        # 筛选分段标签栏容器
-        filters_box = QVBoxLayout()
-        filters_box.setSpacing(3)
-        filters_box.setContentsMargins(0, 0, 0, 3)
+        # The filters live in a drop-down under the header's funnel button: one labelled row
+        # each, with the form spacing of the Settings dialog.
+        self.filter_popup = FilterPopup(self, self.theme)
+        filter_form = QFormLayout(self.filter_popup)
+        filter_form.setContentsMargins(20, 18, 20, 18)
+        filter_form.setSpacing(12)
 
         # 按已配置的成员 / 服务器筛选（「全部」= 不筛选）
-        row_f = QHBoxLayout()
-        row_f.setSpacing(6)
-        row_f.setContentsMargins(0, 0, 0, 0)
         self.filter_labels = []
         self.member_filter_combo = QComboBox()
         self.server_filter_combo = QComboBox()
@@ -3786,29 +3803,24 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             lbl = QLabel(tr(key))
             lbl.setProperty("i18n_key", key)
             self.filter_labels.append(lbl)
-            combo.setFixedHeight(28)
             combo.setIconSize(QSize(COMBO_AVATAR_SIZE, COMBO_AVATAR_SIZE))
             combo.setMinimumWidth(64)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(4)
             combo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            row_f.addWidget(lbl)
-            row_f.addWidget(combo, 1)
+            filter_form.addRow(lbl, combo)
         self._filter_apply_timer = QTimer(self)
         self._filter_apply_timer.setSingleShot(True)
         self._filter_apply_timer.setInterval(30)
         self._filter_apply_timer.timeout.connect(self.apply_source_filter)
         self.member_filter_combo.currentIndexChanged.connect(self._filter_combo_changed)
         self.server_filter_combo.currentIndexChanged.connect(self._filter_combo_changed)
-        filters_box.addLayout(row_f)
         # Quick filter: ticker / keyword (live, debounced) + "signals only".
         row_q = QHBoxLayout()
-        row_q.setSpacing(6)
-        row_q.setContentsMargins(0, 0, 0, 0)
+        row_q.setSpacing(10)
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText(tr("filter.search_ph"))
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setFixedHeight(28)
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(150)
@@ -3816,27 +3828,21 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.search_input.textChanged.connect(self._search_timer.start)
         self.signals_only_btn = QPushButton(tr("filter.signals_only"))
         self.signals_only_btn.setCheckable(True)
-        self.signals_only_btn.setFixedHeight(28)
         self.signals_only_btn.setToolTip(tr("filter.signals_only_tip"))
         self.signals_only_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.signals_only_btn.toggled.connect(self.schedule_source_filter)
         row_q.addWidget(self.search_input, 1)
         row_q.addWidget(self.signals_only_btn)
-        filters_box.addLayout(row_q)
+        filter_form.addRow(row_q)
         self.reload_filter_options()
 
-        # The four filters live in a drop-down under the header's funnel button, not in the layout.
-        self.filter_popup = FilterPopup(self)
-        self.filter_pill = GlassPill(theme=self.theme)
-        self.filter_pill.setLayout(filters_box)
         self.filter_reset_btn = QPushButton(tr("filter.reset"))
         self.filter_reset_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.filter_reset_btn.clicked.connect(self.reset_filters)
-        popup_layout = QVBoxLayout(self.filter_popup)
-        popup_layout.setContentsMargins(10, 10, 10, 10)
-        popup_layout.setSpacing(6)
-        popup_layout.addWidget(self.filter_pill)
-        popup_layout.addWidget(self.filter_reset_btn, 0, Qt.AlignmentFlag.AlignRight)
+        reset_row = QHBoxLayout()
+        reset_row.addStretch()
+        reset_row.addWidget(self.filter_reset_btn)
+        filter_form.addRow(reset_row)
         self.filter_popup.closed.connect(lambda: self.filter_btn.setChecked(False))
         self.filter_btn.setCheckable(True)
         self.update_filter_buttons_style()
@@ -4204,37 +4210,16 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.schedule_source_filter()
 
     def update_filter_buttons_style(self):
-        qss = combo_qss(self.theme) + f" QComboBox, QComboBox QAbstractItemView {{ font-size: {sp(11)}px; }}"
-        for widget in (getattr(self, name, None) for name in
-                       ("member_filter_combo", "server_filter_combo", "search_input", "signals_only_btn")):
-            if widget is not None:
-                widget.setFixedHeight(max(28, sp(28)))
-        for combo in (getattr(self, "member_filter_combo", None), getattr(self, "server_filter_combo", None)):
-            if combo is not None:
-                combo.setStyleSheet(qss)
-                style_combo_popup(combo, self.theme)
-                combo.setStyleSheet(qss)
-        for lbl in getattr(self, "filter_labels", []):
-            lbl.setStyleSheet(f"color: {pal(self.theme)['muted']}; font-family: {UI_FONT_CSS};"
-                              f" font-size: {sp(11)}px; background: transparent;")
-        if getattr(self, "search_input", None) is not None:
-            p, a = pal(self.theme), accent_colors()[0]
-            self.search_input.setStyleSheet(
-                f"QLineEdit {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['control_border']};"
-                f" border-radius: 12px; padding: 2px 10px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}"
-                f" QLineEdit:focus {{ border: 1px solid {a}; }}")
-            self.signals_only_btn.setStyleSheet(
-                f"QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};"
-                f" border-radius: 12px; padding: 2px 12px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}"
-                f" QPushButton:hover {{ background: {p['control_hover']}; }}"
-                f" QPushButton:checked {{ background: {a}; color: #FFFFFF; border-color: {a}; font-weight: 600; }}")
-            self.filter_reset_btn.setFixedHeight(max(28, sp(28)))
-            self.filter_reset_btn.setStyleSheet(
-                f"QPushButton {{ background: {p['control']}; color: {p['text']}; border: 1px solid {p['control_border']};"
-                f" border-radius: 12px; padding: 2px 14px; font-family: {UI_FONT_CSS}; font-size: {sp(12)}px; }}"
-                f" QPushButton:hover {{ background: {p['control_hover']}; }}"
-                f" QPushButton:pressed {{ background: {a}; color: #FFFFFF; border-color: {a}; }}"
-                f" QPushButton:disabled {{ color: {p['muted']}; }}")
+        """Settings look for the Filter drop-down (theme, accent and text scale)."""
+        self.filter_popup.set_theme(self.theme)
+        for combo in (self.member_filter_combo, self.server_filter_combo):
+            style_combo_popup(combo, self.theme)
+            combo.setStyleSheet(scaled_qss(combo.styleSheet()))
+        button, accent = capsule_button_qss(self.theme), accent_colors()[0]
+        self.signals_only_btn.setStyleSheet(scaled_qss(
+            button + f" QPushButton:checked {{ background: {accent}; color: #FFFFFF; border-color: {accent}; }}"))
+        self.filter_reset_btn.setStyleSheet(scaled_qss(
+            button + f" QPushButton:disabled {{ color: {pal(self.theme)['subtle']}; }}"))
 
     @staticmethod
     def card_matches_filters(widget, member_filter: str, server_filter: str) -> bool:
@@ -4291,9 +4276,6 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if time.monotonic() - self.filter_popup.closed_at < 0.25:   # this very click just closed it
             self.filter_btn.setChecked(False)
             return
-        p = pal(self.theme)
-        self.filter_popup.theme = self.theme
-        self.update_filter_buttons_style()
         self.filter_popup.setFixedWidth(max(340, sp(340)))
         self.filter_popup.adjustSize()
         anchor = self.filter_btn.mapToGlobal(QPoint(self.filter_btn.width(), self.filter_btn.height() + 4))
@@ -4311,7 +4293,6 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         window repaints/lays out once at the end."""
         self._filter_apply_timer.stop()
         self.update_filter_state()
-        query = self.search_input.text().strip().lower()
         self.setUpdatesEnabled(False)
         try:
             for i in range(self.signals_layout.count()):
@@ -4610,7 +4591,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.recover_btn.setStyleSheet(capsule_button_qss(self.theme, primary=True))
         style_scroll_area(self.scroll, self.theme)
         self.favorites_section.set_theme(self.theme)
-        for pill in (self.header_pill, self.filter_pill, self.favorites_section.head_pill, self.footer_pill):
+        for pill in (self.header_pill, self.favorites_section.head_pill, self.footer_pill):
             pill.set_theme(self.theme)
         self.update_filter_buttons_style()
         self.update_edge_label()
@@ -4788,7 +4769,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         card.setSpacing(9 if floating else 8)
         self.signals_layout.setSpacing(9 if floating else 8)
         self.favorites_section.cards_layout.setSpacing(9 if floating else 8)
-        for pill, margins in ((self.header_pill, (10, 9, 10, 9)), (self.filter_pill, (12, 10, 12, 10)),
+        for pill, margins in ((self.header_pill, (10, 9, 10, 9)),
                               (self.favorites_section.head_pill, (12, 7, 10, 7)),
                               (self.footer_pill, (14, 6, 8, 6))):
             pill.layout().setContentsMargins(*(margins if floating else (0, 0, 0, 0)))
