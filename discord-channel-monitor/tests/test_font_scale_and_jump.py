@@ -239,3 +239,19 @@ class TestLaunch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestToastsStayOnTop(Base):
+    def test_toast_flags_and_reraise_on_activation(self):
+        from PyQt6.QtCore import Qt
+        w = self.window()
+        toast = ui.MessageToast(w, {"author": "A", "content": "hi", "channel_id": "1"}, "10:00", persistent=True)
+        flags = toast.windowFlags()
+        for f in (Qt.WindowType.WindowStaysOnTopHint, Qt.WindowType.Tool, Qt.WindowType.WindowDoesNotAcceptFocus):
+            self.assertTrue(flags & f)
+        w._favorite_toasts["1"] = toast
+        toast.show()
+        self.addCleanup(toast.close)
+        with mock.patch.object(toast, "raise_") as raised:
+            w.raise_toasts()
+        raised.assert_called_once()
