@@ -1,0 +1,5 @@
+discord.py==2.7.1
+tweety-ns==2.5.3
+python-dotenv==1.2.2
+pyyaml==6.0.1
+aiosqlite==0.18.0
