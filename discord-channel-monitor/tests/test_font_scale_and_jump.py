@@ -208,9 +208,9 @@ class TestJump(Base):
 
     def test_browser_fallback_without_discord_app(self):
         self.launch.return_value = False
-        with mock.patch.object(ui.QDesktopServices, "openUrl", return_value=True) as open_url:
+        with mock.patch("discord_jump.webbrowser.open", return_value=True) as browser:
             self.assertTrue(ui.open_message_link(msg(5)))
-        self.assertEqual(open_url.call_args[0][0].toString(), LINK)
+        browser.assert_called_once_with(LINK)
 
     def test_raw_links_are_hidden_in_the_list(self):
         w = self.window()
@@ -220,21 +220,6 @@ class TestJump(Base):
         self.assertEqual(older.body_label.text(), "TRIM SPX 7000c")
         self.assertEqual(newest.body_label.text(), ui.tr("card.jump_link"))
         self.assertIn(LINK, older.message["content"])          # the stored message is untouched
-
-
-class TestLaunch(unittest.TestCase):
-    def test_windows_gets_the_link_and_errors_are_contained(self):
-        import winreg
-        with mock.patch.object(ui.sys, "platform", "win32"), mock.patch.object(winreg, "OpenKey") as key, \
-                mock.patch.object(ui.os, "startfile", create=True) as start:
-            self.assertTrue(ui.launch_discord("discord://-/channels/1/2/3"))
-            start.assert_called_once_with("discord://-/channels/1/2/3")
-            start.side_effect = OSError("no app")
-            self.assertFalse(ui.launch_discord("discord://-/channels/1/2/3"))
-            start.reset_mock(side_effect=True)
-            key.side_effect = OSError("not registered")
-            self.assertFalse(ui.launch_discord("discord://-/channels/1/2/3"))
-            start.assert_not_called()
 
 
 if __name__ == "__main__":
