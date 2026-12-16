@@ -140,7 +140,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
   - Raw Discord message links are hidden in the list. Other links stay visible.
 - **Closed positions**: when a Favorite channel posts `STOP OUT` / `ALL OUT` / `STC`, its pinned pop-up turns grey with a **Closed · hides in 30s** badge and closes itself after the countdown, so you never mistake it for an open position.
 - **Keyword rules** (Settings, `|`-separated, regex allowed, whole words, case-insensitive):
-  - **Strong keywords** (default `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out`): the card and the pop-up get a highlighted border.
+  - **Strong keywords** (default `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out|calls?|puts?|longs?|shorts?|iwm|spy|qqq|tsla|nvda|amzn|aapl|mu`): the card and the pop-up get a highlighted border.
   - **Noise keywords** (default `good morning|gm|recap`): shown as a plain card only, with no pop-up (and no pinned pop-up for Favorite channels). Noise wins when both match. An invalid regex gets a red edge and is matched as plain words meanwhile.
 - **Quick filter** at the top of the panel: type a ticker or keyword (`SPX`, `QQQ`) to filter the cards live, or press **Signals only** to show only entries, trims and stop-outs / closes (plus strong-keyword hits). It works together with the member and server drop-downs.
 - **Connection drops**: while the Discord Gateway is down or reconnecting, an amber notice shows under the header and the tray icon gets a coloured dot, with a one-time tray notification. After the reconnect, the app's usual catch-up fetches the recent history; up to the 3 newest Favorite messages per channel that arrived during the gap are counted as unread, and the newest gets its pinned pop-up. Every message is handled once, by message ID.
@@ -261,7 +261,7 @@ Each message is pushed once. Quiet hours mute desktop pop-ups but **not** Bark.
 
 After a reconnect, the newest missed message of each Favorite channel may still be pushed.
 
-**Too many pushes?** In Settings, edit **Strong keywords** (default `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out`). Remove short or common words such as `SL`, `TP` and `STOP`, or add words you don't care about to **Noise keywords**. Both lists also control the highlighted desktop pop-ups. Entry / trim / stop-out signals are detected separately, so they are pushed even without a strong keyword.
+**Too many pushes?** In Settings, edit **Strong keywords** (default `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out|calls?|puts?|longs?|shorts?|iwm|spy|qqq|tsla|nvda|amzn|aapl|mu`). Remove short or common words such as `SL`, `TP` and `STOP`, or add words you don't care about to **Noise keywords**. Both lists also control the highlighted desktop pop-ups. Entry / trim / stop-out signals are detected separately, so they are pushed even without a strong keyword.
 
 ### 4. What a push looks like
 

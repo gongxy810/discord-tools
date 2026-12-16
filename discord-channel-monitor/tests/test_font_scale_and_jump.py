@@ -280,7 +280,7 @@ class TestNewKeywords(unittest.TestCase):
 
     def test_hits_reported_for_popup_and_bark(self):
         from signal_tools import strong_hits
-        self.assertEqual(strong_hits(self.rules(), "Resistence broke, flip long, ema ok"), ["RESISTENCE", "FLIP", "EMA"])
+        self.assertEqual(strong_hits(self.rules(), "Resistence broke, flip here, ema ok"), ["RESISTENCE", "FLIP", "EMA"])
 
     def test_merge_keeps_custom_words(self):
         from signal_tools import merge_new_keywords
@@ -308,3 +308,44 @@ class TestNewKeywords(unittest.TestCase):
                 with open(path, "w") as f:
                     json.dump(cfg, f)
                 self.assertEqual(ui.load_config()["strong_keywords"], "ENTRY|MYWORD")
+
+
+class TestTickerAndDirectionKeywords(unittest.TestCase):
+    def rules(self):
+        from signal_tools import KeywordRules
+        return KeywordRules()
+
+    def test_hits(self):
+        r = self.rules()
+        for text in ("$MU breakout", "MU", "mu 100c", "Call", "CALLS", "puts", "going LONG", "short here", "$TSLA", "NVDA",
+                     "amzn", "AAPL 230c", "$SPY 600C", "iwm", "QQQ", "spy 691P"):
+            self.assertEqual(r.classify(text), "strong", text)
+
+    def test_no_false_positives_inside_words(self):
+        r = self.rules()
+        for text in ("must", "much", "recall", "called", "output", "input", "along", "belong", "shortly", "shortage",
+                     "calling", "muted", "spyware", "iwmx"):
+            self.assertEqual(r.classify(text), "", text)
+
+    def test_contracts_still_recognised(self):
+        from signal_tools import extract_contract
+        self.assertEqual(extract_contract("SPY 600C"), "SPY 600c")
+        self.assertEqual(extract_contract("258p"), "258p")
+
+    def test_hit_labels(self):
+        from signal_tools import strong_hits
+        self.assertEqual(strong_hits(self.rules(), "$NVDA calls, going long"), ["NVDA", "CALLS", "LONG"])
+
+    def test_migration_from_each_version(self):
+        from signal_tools import migrate_keywords
+        v1 = migrate_keywords("ENTRY|MYWORD", 1)
+        self.assertTrue(v1.startswith("ENTRY|MYWORD|"))
+        for w in ("resistence", "out", "calls?", "mu", "aapl"):
+            self.assertIn(w, v1.split("|"))
+        v2 = migrate_keywords("ENTRY|ema|MYWORD", 2)           # set 2 not re-added
+        self.assertNotIn("support", v2.split("|"))
+        self.assertIn("nvda", v2.split("|"))
+        self.assertEqual(migrate_keywords("ENTRY|call|SPY", 2).lower().split("|").count("spy"), 1)
+        self.assertEqual(migrate_keywords("ENTRY|calls?|mu", 2).split("|").count("calls?"), 1)
+        self.assertEqual(migrate_keywords("", 1), "")
+        self.assertEqual(migrate_keywords(v1, 3), v1)

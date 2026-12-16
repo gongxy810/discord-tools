@@ -45,7 +45,7 @@ from bark_preview import BarkPreview
 from bark_notifier import (DEFAULTS as BARK_DEFAULTS, DEFAULT_LEVEL as BARK_DEFAULT_LEVEL, LEVELS as BARK_LEVELS,
                            MAX_TTL as BARK_MAX_TTL, BarkNotifier, compose as bark_compose, migrate as migrate_bark,
                            setup_file_log as setup_bark_log, sound_of as bark_sound_of, ttl_of as bark_ttl_of)
-from signal_tools import (KEYWORDS_VERSION, merge_new_keywords, ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
+from signal_tools import (KEYWORDS_VERSION, migrate_keywords, ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
                           extract_contract, is_close_signal, is_trade_signal, message_link, strip_jump_links, web_message_link, close_label, strong_hits,
                           resolve_mentions, rule_is_valid)
 from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
@@ -301,7 +301,7 @@ def load_config() -> dict:
                 migrate_bark(cfg)
                 if int(user_cfg.get("keywords_version") or 1) < KEYWORDS_VERSION:
                     # One-time: add the new default words without touching custom ones.
-                    cfg["strong_keywords"] = merge_new_keywords(cfg.get("strong_keywords"))
+                    cfg["strong_keywords"] = migrate_keywords(cfg.get("strong_keywords"), int(user_cfg.get("keywords_version") or 1))
                 if "channel_ids" not in user_cfg and user_cfg.get("additional_channels"):
                     cfg["channel_ids"] = user_cfg["additional_channels"]
                 slots = max(1, min(MAX_SLOT_COUNT, int(cfg.get("watch_slots") or DEFAULT_SLOT_COUNT)))
