@@ -292,6 +292,7 @@ class Notification(Cog_Extension):
         db_path = os.path.join(os.getenv('DATA_PATH'), 'tracked_accounts.db')
         channel_id = str(channel.id)
         parsed = parse_keywords(keywords)
+        log.info(f'/customize keywords: channel={channel_id}, raw keywords={keywords!r}, parsed={parsed}')
 
         if parsed is not None and (len(parsed) > MAX_KEYWORDS or any(len(k) > MAX_KEYWORD_LENGTH for k in parsed)):
             await itn.response.send_message(t('notification.customize.keywords.too_many', max_count=MAX_KEYWORDS, max_length=MAX_KEYWORD_LENGTH), ephemeral=True)
