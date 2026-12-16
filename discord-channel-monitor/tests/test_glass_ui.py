@@ -52,7 +52,7 @@ class TestNativeBlurFallback(unittest.TestCase):
         self.assertEqual(win_glass.outer_radius(w, 20.0), 20.0)
         win_glass.set_moving(w, True)   # no-op, no error
         w.setProperty(win_glass.PROPERTY, True)
-        self.assertEqual(win_glass.outer_radius(w, 20.0), win_glass.NATIVE_RADIUS)
+        self.assertEqual(win_glass.outer_radius(w, 20.0), 20.0)   # any radius: no native clip
 
 
 if __name__ == "__main__":

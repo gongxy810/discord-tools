@@ -79,6 +79,8 @@ class TestScaleInWindow(Base):
         for _ in range(6):
             w.font_up_btn.click()
         self.assertEqual(w.config["font_scale"], 1.6)
+        w.flush_config()
+        self.assertLess(len(self.saved), 6)      # debounced: not one write per click
         self.assertEqual(self.saved[-1]["font_scale"], 1.6)
         self.assertEqual([self.px(x) for x in (card.body_label, card.where_label, card.time_label, card.author_label)],
                          [19, 16, 16, 19])

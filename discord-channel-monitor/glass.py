@@ -4,7 +4,9 @@ import os
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath,
                          QPalette, QPen, QPixmap, QRadialGradient)
-from PyQt6.QtWidgets import QApplication, QPushButton, QToolTip, QWidget
+from PyQt6.QtWidgets import QApplication, QFrame, QPushButton, QToolTip, QWidget
+
+import wallpaper
 
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 ICON_ICO = os.path.join(ASSETS_DIR, "app_icon.ico")
@@ -216,14 +218,14 @@ def app_icon() -> QIcon:
 
 
 # ---------------------------------------------------------------- glass painting
-# Flat Windows 11 Acrylic glass, the same structure in both themes: the compositor tint
-# (win_glass.TINTS) carries the blur and depth; painted layers are flat and see-through with
-# a 1px hairline. No gradients, sheen, rims or glints. Light = the same glass by day.
-RADIUS = 12.0                                   # cards, containers, controls
+# iOS notification glass: blurred wallpaper (wallpaper.py), a very sheer tint and a 1px
+# specular rim, bright top-left and fading bottom-right. Light = the same glass by day.
+RADIUS = 20.0                                   # floating cards and windows
+INNER_RADIUS = 14.0                             # rows nested inside a card
 GLASS_LAYERS = {
     "dark": {
-        "base": QColor(16, 20, 30),                     # #10141E
-        "window_alpha": {True: 0.16, False: 0.94},      # over the native blur / without blur
+        "base": QColor(18, 20, 26),
+        "window_alpha": {True: 0.18, False: 0.94},      # over the blurred wallpaper / without it
         "hairline": QColor(255, 255, 255, 26),          # 0.10, outermost edge
         "card": QColor(255, 255, 255, 12),              # 0.045
         "card_hover": QColor(255, 255, 255, 20),        # 0.08
@@ -235,7 +237,7 @@ GLASS_LAYERS = {
     },
     "light": {
         "base": QColor(248, 250, 252),                  # #F8FAFC
-        "window_alpha": {True: 0.45, False: 0.94},
+        "window_alpha": {True: 0.09, False: 0.94},
         "hairline": QColor(15, 23, 42, 26),             # 0.10
         "card": QColor(255, 255, 255, 140),             # 0.55
         "card_hover": QColor(255, 255, 255, 200),       # 0.78
@@ -258,29 +260,73 @@ def _alpha(color, a: float) -> QColor:
     return c
 
 
+def paint_rim(painter: QPainter, rect: QRectF, radius: float):
+    """1px specular edge: bright on the top-left, faint on the bottom-right."""
+    shine = QLinearGradient(rect.topLeft(), rect.bottomRight())
+    shine.setColorAt(0.0, QColor(255, 255, 255, 122))      # 0.48
+    shine.setColorAt(0.45, QColor(255, 255, 255, 46))
+    shine.setColorAt(1.0, QColor(255, 255, 255, 31))       # 0.12
+    painter.setPen(QPen(QBrush(shine), 1.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius - 0.5, radius - 0.5)
+
+
 def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint: QColor = None,
-                blurred: bool = False, surface="window", hover=False):
-    """One flat glass layer. surface="window": the outer glass of a window (theme base +
-    1px hairline; `blurred` = a native blur sits behind, so it stays see-through).
-    "card": a sub-card (faint veil, brighter on hover, 1px border); `tint` makes it
-    coloured glass with a clear 1px border."""
+                blurred: bool = False, surface="window", hover=False, widget=None):
+    """One glass layer. surface="window": a floating piece of glass; `blurred` = the wallpaper
+    is drawn behind it (needs `widget`, to know where it is on the desktop), so the tint stays
+    sheer. "card": a sub-card (faint veil, brighter on hover, 1px border). `tint` colours it."""
     g = glass_layers(theme)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
+    floating = surface == "window" and blurred
+    if floating and widget is not None:
+        wallpaper.paint(painter, widget, path, theme)
     if surface == "window":
-        fill, edge = _alpha(g["base"], g["window_alpha"][bool(blurred)]), g["hairline"]
+        painter.fillPath(path, _alpha(g["base"], g["window_alpha"][bool(blurred)]))
+        if hover:
+            painter.fillPath(path, g["card"] if theme != "light" else QColor(255, 255, 255, 30))
+        if tint is not None:
+            painter.fillPath(path, _alpha(tint, g["tint_fill"]))
     elif tint is not None:
-        fill = _alpha(tint, g["tint_fill"] + (0.04 if hover else 0.0))
-        edge = _alpha(tint, g["tint_border"])
+        painter.fillPath(path, _alpha(tint, g["tint_fill"] + (0.04 if hover else 0.0)))
     else:
-        fill, edge = (g["card_hover"] if hover else g["card"]), g["card_border"]
-    painter.fillPath(path, fill)
-    painter.setPen(QPen(edge, 1.0))
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawRoundedRect(rect, radius, radius)
+        painter.fillPath(path, g["card_hover"] if hover else g["card"])
+    if floating:
+        paint_rim(painter, rect, radius)
+    if tint is not None or not floating:
+        edge = (_alpha(tint, g["tint_border"]) if tint is not None
+                else g["hairline"] if surface == "window" else g["card_border"])
+        painter.setPen(QPen(edge, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, radius, radius)
     painter.restore()
+
+
+class GlassPill(QFrame):
+    """A row of controls on its own floating glass; invisible inside a solid panel."""
+
+    def __init__(self, parent=None, theme="dark"):
+        super().__init__(parent)
+        self.setObjectName("GlassPill")
+        self.theme = theme
+        self.setMouseTracking(True)
+        self.setStyleSheet("QFrame#GlassPill { background: transparent; border: none; }")
+
+    def set_theme(self, theme):
+        self.theme = theme
+        self.update()
+
+    def paintEvent(self, event):
+        from win_glass import is_floating
+        if not is_floating(self):
+            return
+        painter = QPainter(self)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        paint_glass(painter, rect, min(RADIUS, rect.height() / 2), self.theme, blurred=True, widget=self)
+        painter.end()
 
 
 # ---------------------------------------------------------------- widgets
@@ -503,7 +549,8 @@ class EdgeTab(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         from win_glass import is_blurred, outer_radius
-        paint_glass(painter, rect, outer_radius(self, rect.width() / 2), self.theme, blurred=is_blurred(self))
+        paint_glass(painter, rect, outer_radius(self, rect.width() / 2), self.theme, blurred=is_blurred(self),
+                    widget=self)
         w = rect.width()
         # app icon
         icon_size = 24

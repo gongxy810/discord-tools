@@ -62,7 +62,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
   - **Favorite channels** (Current entry, TRIM, STOP OUT …): the pop-up has a highlight border with a soft inner glow in the current **theme accent colour** (Settings → Accent color; strong-keyword cards use the same highlight) and **never times out**. Once closed out (STOP OUT / ALL OUT / STC) it turns grey. It closes only when you click ×. A newer message from the same channel replaces it in place; different Favorite channels stack below each other.
   - **Ordinary member messages**: the pop-up hides after **3 minutes (180 s) by default**. Up to 3 are shown at once, newest first. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×; it does not affect Favorite pop-ups.
   - **Stacking:** all pop-ups form one column next to the panel (or the edge tab). Favorite pop-ups always come first, and ordinary pop-ups always start below the last Favorite one, with an 8 px gap. Nothing can cover a Favorite pop-up's text or its × button. Whenever a pop-up appears, is replaced, times out or is closed, the column re-stacks with a short slide, leaving no gaps or overlaps.
-  - **Glass:** every pop-up is a see-through glass window with the native Windows acrylic blur and the Light / Dark theme tint, matching the main panel. The desktop shows through, while the text stays high-contrast.
+  - **Glass:** every pop-up is a see-through rounded glass card over your blurred wallpaper, with the Light / Dark theme tint, matching the main panel.
 - The message list shows the newest 300 cards (older ones stay in the local history). Cards are built once; name and language updates only change their text, so the list never flickers into avatar-only cards.
 
 ### 5. Sound alerts (8 built-in tones, your own sounds, one tone per row)
@@ -112,9 +112,9 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - **Remembers where you left it**: the panel reopens at its last position and size (Settings → *Remember last window position & size*, on by default). The small edge tab or a minimised window never overwrites the saved size, and if that position was on a monitor that is no longer connected, the panel opens centred on the main screen instead. Turn the switch off to always start at the default size in the centre.
 
 ### 7. Windows 11 glass UI & personalization
-- Native DWM acrylic blur behind every window (panel, pop-up alert, edge tab, Settings).
-- **One glass, day and night**: light and dark mode are the same flat, see-through Windows 11 Acrylic design with the colours inverted: same layers, 12px corners and 1px hairline edges everywhere, with no 3D gradients, sheen or heavy shadows.
-  - Dark: a deep cool blue-black tint (`#10141E`, about 55% opaque) lets the blurred wallpaper glow through, with bright `#F1F5F9` text.
+- Floating glass: the header, filters and every message card are separate 20px rounded pills with clear gaps, each showing the blurred desktop wallpaper behind it (other windows behind a pill are not blurred).
+- **One glass, day and night**: light and dark mode share the same layers, a very sheer tint and a 1px specular rim. Right-click the sun / moon button to follow the Windows theme.
+  - Dark: smoked glass (about 18% opaque) with bright `#F1F5F9` text.
   - Light: a clear pale tint (`#F8FAFC`) with crisp dark text.
   - Buttons and filters are faint glass with a 1px edge, slightly brighter on hover. Message and ⭐ Favorite cards are quiet glass that brightens slightly under the mouse. Current entry, TRIM, STOP OUT and member colours are tinted glass with a clear 1px border.
 - **Instant theme switch**: switching between light and dark only recolours what is on screen; message cards are never rebuilt, so it stays smooth with hundreds of messages.
