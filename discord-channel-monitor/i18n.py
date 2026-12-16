@@ -20,7 +20,7 @@ STRINGS = {
         # header / main window
         "app.title": "Discord Monitor",
         "tip.language": "界面语言",
-        "tip.theme": "切换深色 / 浅色模式",
+        "tip.theme": "切换深色 / 浅色（右键：跟随系统）",
         "tip.sound_mute": "点击静音",
         "tip.sound_unmute": "点击开启提示音",
         "tip.pin": "钉选：固定展开（默认）；取消钉选：鼠标移开后自动贴边收起",
@@ -322,7 +322,7 @@ STRINGS = {
     "en": {
         "app.title": "Discord Monitor",
         "tip.language": "Interface language",
-        "tip.theme": "Switch dark / light mode",
+        "tip.theme": "Switch dark / light (right-click: follow system)",
         "tip.sound_mute": "Click to mute",
         "tip.sound_unmute": "Click to turn alert sounds on",
         "tip.pin": "Pinned: stays expanded (default); unpinned: tucks into the screen edge when the mouse leaves",
@@ -616,7 +616,7 @@ STRINGS = {
     "fr": {
         "app.title": "Discord Monitor",
         "tip.language": "Langue de l’interface",
-        "tip.theme": "Basculer mode sombre / clair",
+        "tip.theme": "Sombre / clair (clic droit : suivre le système)",
         "tip.sound_mute": "Cliquer pour couper le son",
         "tip.sound_unmute": "Cliquer pour activer les sons d’alerte",
         "tip.pin": "Épinglé : reste déplié (par défaut) ; désépinglé : se range sur le bord quand la souris s’éloigne",

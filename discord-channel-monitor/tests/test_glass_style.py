@@ -10,6 +10,7 @@ from PyQt6.QtGui import QColor, QEnterEvent, QImage, QPainter, QRegion
 from PyQt6.QtWidgets import QApplication, QWidget
 
 import glass
+import wallpaper
 import win_glass
 import ui_window as ui
 
@@ -36,19 +37,47 @@ def px(image, x, y):
     return QColor(image.pixel(x, y))
 
 
-class TestNativeTint(unittest.TestCase):
-    def test_tints(self):
-        a, r, g, b = win_glass.TINTS["dark"]
-        self.assertTrue(0.45 <= a / 255 <= 0.60)
-        self.assertEqual((r, g, b), (16, 20, 30))                      # #10141E
-        self.assertEqual(win_glass._abgr("dark"), (0x8C << 24) | (30 << 16) | (20 << 8) | 16)
+class TestSheerTint(unittest.TestCase):
+    def test_tint_over_the_wallpaper(self):
+        dark = glass.GLASS_LAYERS["dark"]["window_alpha"][True]
+        light = glass.GLASS_LAYERS["light"]["window_alpha"][True]
+        self.assertTrue(0.12 <= dark <= 0.22)
+        self.assertTrue(0.06 <= light <= 0.12)
+
+    def test_no_wallpaper_glass_offscreen(self):
+        QApplication.instance() or QApplication([])
+        widget = QWidget()
+        self.assertFalse(win_glass.apply(widget))
+        self.assertFalse(win_glass.is_floating(widget))
+
+
+class TestWallpaperSoftening(unittest.TestCase):
+    def test_blur_and_theme_brightness(self):
+        image = QImage(40, 20, QImage.Format.Format_RGB32)
+        image.fill(QColor(0, 0, 0))
+        for x in range(20, 40):
+            for y in range(20):
+                image.setPixelColor(x, y, QColor(255, 255, 255))
+        dark, light = wallpaper.soften(image, "dark"), wallpaper.soften(image, "light")
+        self.assertTrue(0 < px(dark, 20, 10).red() < px(dark, 39, 10).red())   # the hard edge is soft
+        self.assertLessEqual(px(dark, 39, 10).red(), 190)                        # white text stays readable
+        self.assertGreaterEqual(px(light, 0, 10).red(), 90)                     # dark text stays readable
+
+    def test_placement_fills_the_monitor(self):
+        source = QImage(64, 64, QImage.Format.Format_RGB32)
+        source.fill(QColor(200, 0, 0))
+        monitor = (0, 0, 1920, 1080)
+        filled = wallpaper.compose(source, "fill", (0, 0, 255), monitor, monitor)
+        fitted = wallpaper.compose(source, "fit", (0, 0, 255), monitor, monitor)
+        self.assertEqual(px(filled, 2, 45).red(), 200)
+        self.assertEqual(px(fitted, 2, 45).blue(), 255)                          # side bars
 
 
 class TestSameStructure(unittest.TestCase):
     def test_layers_have_identical_structure(self):
         self.assertEqual(set(glass.GLASS_LAYERS["dark"]), set(glass.GLASS_LAYERS["light"]))
         self.assertEqual(set(glass.PALETTE["dark"]), set(glass.PALETTE["light"]))
-        self.assertEqual(glass.RADIUS, 12.0)
+        self.assertEqual((glass.RADIUS, glass.INNER_RADIUS), (20.0, 14.0))
         for key in ("glass_top", "glass_bottom", "rim", "rim_top", "outline", "control_rim"):
             for theme in THEMES:
                 self.assertNotIn(key, glass.pal(theme))                # no 3D gradient / top-highlight leftovers
@@ -126,13 +155,13 @@ class TestCards(unittest.TestCase):
         card = ui.DiscordMessageCard({"id": "1", "channel_id": "2", "content": "hi",
                                       "timestamp": "2026-12-10T15:00:00+00:00", "author": {"username": "x"}})
         self.addCleanup(card.deleteLater)
-        self.assertEqual(card.radius, 12.0)
+        self.assertEqual(card.radius, 20.0)
         QApplication.sendEvent(card, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
         self.assertTrue(card.hovered)
         QApplication.sendEvent(card, QEvent(QEvent.Type.Leave))
         self.assertFalse(card.hovered)
         for cls in (ui.SettingsDialog, ui.MessageToast):
-            self.assertEqual(cls.RADIUS, 12.0)
+            self.assertEqual(cls.RADIUS, 20.0)
 
     def test_signal_row_is_tinted_glass_in_both_themes(self):
         for theme, under in (("dark", QColor(16, 20, 30)), ("light", QColor(248, 250, 252))):
