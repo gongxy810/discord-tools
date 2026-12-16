@@ -242,15 +242,19 @@ class TestQuickFilter(IntradayCase):
         visible = lambda: sorted(c.body_text() for c in self.cards(w) if not c.isHidden())
         w.search_input.setText("spx")
         w._search_timer.timeout.emit()
+        w.apply_source_filter()
         self.assertEqual(visible(), ["SPX 7070p @ 3 BTO", "STOP OUT spx"])
         w.search_input.clear()
         w._search_timer.timeout.emit()
+        w.apply_source_filter()
         w.signals_only_btn.setChecked(True)
+        w.apply_source_filter()          # flush the debounced pass
         self.assertNotIn("lunch break", visible())
         self.assertIn("SPX 7070p @ 3 BTO", visible())
         w.handle_incoming_signal(member_msg(30, "just chatting"))       # new cards obey the filter
         self.assertNotIn("just chatting", visible())
         w.signals_only_btn.setChecked(False)
+        w.apply_source_filter()          # flush the debounced pass
         self.assertEqual(len(visible()), 5)
 
 

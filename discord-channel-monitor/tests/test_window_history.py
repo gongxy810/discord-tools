@@ -160,12 +160,16 @@ class TestWindowHistory(unittest.TestCase):
         cards = self.member_cards()
         self.assertEqual(sorted(c.author_name for c in cards), ['alice', 'bob'])
         self.window.server_filter_combo.setCurrentIndex(self.window.server_filter_combo.findData('888'))
+        self.window.apply_source_filter()          # flush the debounced pass
         self.assertEqual([c.author_name for c in cards if not c.isHidden()], ['bob'])
         self.window.server_filter_combo.setCurrentIndex(0)
+        self.window.apply_source_filter()          # flush the debounced pass
         self.window.member_filter_combo.setCurrentIndex(self.window.member_filter_combo.findData('alice'))
+        self.window.apply_source_filter()          # flush the debounced pass
         self.assertEqual([c.author_name for c in cards if not c.isHidden()], ['alice'])
         # Member messages survive a rebuild from the local store.
         self.window.member_filter_combo.setCurrentIndex(0)
+        self.window.apply_source_filter()          # flush the debounced pass
         self.window._rebuild_history()
         self.assertEqual(len([c for c in self.member_cards() if not c.isHidden()]), 2)
 
