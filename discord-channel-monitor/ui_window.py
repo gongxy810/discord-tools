@@ -45,7 +45,7 @@ from alert_parser import classify_message, message_text
 from bark_preview import BarkPreview
 from bark_notifier import (DEFAULTS as BARK_DEFAULTS, DEFAULT_LEVEL as BARK_DEFAULT_LEVEL, LEVELS as BARK_LEVELS,
                            MAX_TTL as BARK_MAX_TTL, BarkNotifier, compose as bark_compose, migrate as migrate_bark,
-                           setup_file_log as setup_bark_log, sound_of as bark_sound_of, ttl_of as bark_ttl_of)
+                           setup_file_log as setup_bark_log, log_skip as bark_log_skip, log as bark_log, sound_of as bark_sound_of, ttl_of as bark_ttl_of)
 from signal_tools import (KEYWORDS_VERSION, migrate_keywords, ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
                           extract_contract, is_close_signal, is_trade_signal, message_link, strip_jump_links, web_message_link, close_label, strong_hits,
                           resolve_mentions, rule_is_valid)
@@ -67,8 +67,8 @@ HISTORY_DB_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/history
 BARK_LOG_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/bark.log")
 NY_TZ = ZoneInfo("America/New_York")
 MIN_WINDOW_WIDTH = 440
-HEADER_BUTTON_SIZE = 22      # 12 round header buttons; compact so the avatar + name keep their room
-HEADER_BUTTON_SPACING = 3     # full "Discord Monitor" title / account name + 8 header buttons (Segoe UI: ~437px)
+HEADER_BUTTON_SIZE = 21      # 12 round header buttons; compact so the avatar + name keep their room
+HEADER_BUTTON_SPACING = 2     # full "Discord Monitor" title / account name + 8 header buttons (Segoe UI: ~437px)
 MIN_WINDOW_HEIGHT = 360
 DEFAULT_WINDOW_SIZE = (440, 640)
 # Stay time of ORDINARY member pop-ups, in minutes; 0 = until ×. Favorite channels
@@ -5009,18 +5009,26 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         rule = self.keyword_rules().classify(message) if rule is None else rule
         if bark_wanted(message, rule, favorite=False):
             self.bark_push(message)
+        else:
+            bark_log_skip("condition not met (not a trade signal / strong keyword, or noise)",
+                          message.get("id"), f"rule={rule!r}")
 
     def bark_push(self, message: dict, favorite: bool = False):
         """Hand an alert to Bark, once per message id (returns at once; a worker thread sends).
         Not muted by quiet hours: those only silence the desktop pop-ups and sounds."""
         try:
             message_id = str(message.get("id") or "")
-            if not self.config.get("bark_enabled") or (message_id and message_id in self._barked_ids):
+            if not self.config.get("bark_enabled"):
+                bark_log_skip("bark disabled", message_id)
+                return None
+            if message_id and message_id in self._barked_ids:
+                bark_log_skip("already pushed (dedup by message id)", message_id)
                 return None
             self._barked_ids.add(message_id)
             return self.bark.push(*bark_alert(message, self.names, self.keyword_rules(),
                                               self.config.get("bark_title", ""), favorite))
         except Exception as e:
+            bark_log.exception("Bark push crashed before sending (msg=%s)", message.get("id"))
             print(f"[DiscordChannelMonitor] Bark push skipped: {e}", file=sys.stderr)
             return None
 

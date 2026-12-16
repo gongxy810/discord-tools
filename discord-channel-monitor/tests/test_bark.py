@@ -326,6 +326,18 @@ class TestBarkSending(unittest.TestCase):
                 self.assertFalse(n.push("t", "b").result(5))
             self.assertNotIn(FAKE_KEY, "\n".join(logs.output))
 
+    def test_every_outcome_leaves_a_log_line(self):
+        n = make({"bark_enabled": True, "bark_device_key": FAKE_KEY}, FakeSession())
+        self.addCleanup(n.shutdown)
+        with self.assertLogs("discord_monitor.bark", "INFO") as logs:
+            self.assertTrue(n.push("t", "b").result(5))
+            bark.log_skip("already pushed", "42")
+        text = "\n".join(logs.output)
+        self.assertIn("Bark queued", text)
+        self.assertIn("Bark push sent (HTTP 200", text)
+        self.assertIn("Bark skipped (already pushed) msg=42", text)
+        self.assertNotIn(FAKE_KEY, text)
+
 
 def fav_msg(i, channel=FAV, content="BTO SPX 7000c @ 2.10"):
     return {"id": str(20_000 + i), "channel_id": channel, "guild_id": "777",
