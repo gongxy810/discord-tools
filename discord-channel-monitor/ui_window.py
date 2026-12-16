@@ -55,6 +55,7 @@ from i18n import (LANGUAGES, SHORT_NAMES, language, language_bus, normalize_lang
                   translate_status)
 from shortcut_icons import update_shortcut_icons_async
 import font_scale
+import discord_jump
 import win_glass
 import wallpaper
 from font_scale import scale_layout, sp
@@ -2021,31 +2022,15 @@ def copy_to_clipboard(text: str, anchor=None) -> str:
 
 
 def launch_discord(link: str) -> bool:
-    """Hand a discord:// link to the desktop app; False when it is not installed.
-    Goes to Windows directly: QUrl rejects the "-" host of discord://-/ as invalid. The registry
-    check avoids the "find an app to open this link" box."""
-    if sys.platform != "win32":
-        return False
-    import winreg
-    try:
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"discord\shell\open\command"):
-            pass
-        os.startfile(link)
-        return True
-    except OSError:
-        return False
+    """Desktop app launch (see discord_jump); False when it is not installed or fails."""
+    return discord_jump.open_in_desktop_app(link)
 
 
 def open_message_link(message: dict) -> bool:
     """Open the message in the Discord desktop app, or in the browser without one.
     False (and nothing happens) when the message has no ids."""
     message = with_guild(message, DiscordMessageCard.name_cache)
-    link = message_link(message)
-    if not link:
-        return False
-    if launch_discord(link):
-        return True
-    return QDesktopServices.openUrl(QUrl(web_message_link(message)))
+    return discord_jump.open_message(message, app_opener=launch_discord)
 
 
 def message_menu(parent, message: dict, text: str) -> QMenu:
