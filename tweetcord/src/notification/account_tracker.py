@@ -9,6 +9,7 @@ import aiosqlite
 import discord
 from discord.ext import commands
 from tweety import Twitter
+from tweety.exceptions import RateLimitReached
 
 from core.classes import ParsedTweet
 from configs.load_configs import configs, IS_TRANSLATION_ENABLED
@@ -17,7 +18,7 @@ from src.log import setup_logger
 from src.notification.display_tools import gen_embed, get_action, get_footer_name
 from src.notification.get_tweets import get_tweets
 from src.notification.keyword_filter import collect_tweet_texts, load_keywords, matches_keywords
-from src.notification.utils import is_match_media_type, is_match_type, replace_emoji, get_parsed_tweet
+from src.notification.utils import is_match_media_type, is_match_type, replace_emoji, get_parsed_tweet, get_rate_limit_wait
 from src.utils import get_accounts, get_lock, get_utcnow
 from src.db_function.readonly_db import connect_readonly
 from src.db_function.init_db import init_latest_tweet_on_startup
@@ -304,6 +305,12 @@ class AccountTracker():
             except KeyError as e:
                 # Handle the error thrown by `tweety-ns` mentioned in issue#59
                 log.warning(f"handled KeyError in {updater_name}: {e}. This is likely a temporary API response issue from Twitter. Skipping this check.")
+            except RateLimitReached as e:
+                wait, from_header = get_rate_limit_wait(getattr(e, 'retry_after', None), configs['tweets_updater_retry_delay'])
+                source = 'retry_after + 5s buffer' if from_header else 'tweets_updater_retry_delay fallback'
+                log.error(f'rate limited by X for account {updater_name}, waiting {wait:.0f} seconds before retrying ({source})')
+                await asyncio.sleep(wait)
+                continue
             except Exception as e:
                 log.error(f'{e} (task : tweets updater {updater_name})')
                 log.error(f"an unexpected error occurred, try again in {configs['tweets_updater_retry_delay']} minutes")

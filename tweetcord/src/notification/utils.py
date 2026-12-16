@@ -62,3 +62,21 @@ def replace_emoji(match: re.Match, guild: discord.Guild):
     emoji_name = match.group(1)
     emoji = discord.utils.get(guild.emojis, name=emoji_name)
     return str(emoji) if emoji else match.group(0)
+
+
+RATE_LIMIT_BUFFER_SECONDS = 5
+
+
+def get_rate_limit_wait(retry_after, default_minutes: float) -> tuple[float, bool]:
+    """Seconds to wait after a rate limit, and whether it came from `retry_after`.
+
+    Uses `retry_after` plus a small buffer when it is a positive number,
+    otherwise falls back to the configured default (in minutes).
+    """
+    try:
+        seconds = float(retry_after)
+    except (TypeError, ValueError):
+        seconds = 0
+    if seconds > 0 and seconds != float('inf'):
+        return seconds + RATE_LIMIT_BUFFER_SECONDS, True
+    return default_minutes * 60, False
