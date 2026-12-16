@@ -115,9 +115,13 @@ KEYWORDS_V2 = ["ema", "support", "suport", "flip", "resistance", "resistence", "
 # only letters/digits/underscore count as word characters, but "must", "recall", "output",
 # "along", "shortly" never match.
 KEYWORDS_V3 = ["calls?", "puts?", "longs?", "shorts?", "iwm", "spy", "qqq", "tsla", "nvda", "amzn", "aapl", "mu"]
-DEFAULT_STRONG_KEYWORDS = "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|" + "|".join(KEYWORDS_V2 + KEYWORDS_V3)
-KEYWORDS_VERSION = 3
-KEYWORD_SETS = {2: KEYWORDS_V2, 3: KEYWORDS_V3}
+# Keyword set 4: actions and intraday extremes. ENTRY is already a v1 default, so it is not
+# re-added (a user who removed it keeps it removed). Strict whole words: "entered", "address",
+# "added", "holding", "threshold" never match; only "candle" takes a plural.
+KEYWORDS_V4 = ["enter", "add", "hold", "candles?", "lod", "hod"]
+DEFAULT_STRONG_KEYWORDS = "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|" + "|".join(KEYWORDS_V2 + KEYWORDS_V3 + KEYWORDS_V4)
+KEYWORDS_VERSION = 4
+KEYWORD_SETS = {2: KEYWORDS_V2, 3: KEYWORDS_V3, 4: KEYWORDS_V4}
 
 
 def migrate_keywords(current: str, from_version: int) -> str:

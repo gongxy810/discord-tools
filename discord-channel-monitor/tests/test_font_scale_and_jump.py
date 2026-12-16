@@ -349,3 +349,33 @@ class TestTickerAndDirectionKeywords(unittest.TestCase):
         self.assertEqual(migrate_keywords("ENTRY|calls?|mu", 2).split("|").count("calls?"), 1)
         self.assertEqual(migrate_keywords("", 1), "")
         self.assertEqual(migrate_keywords(v1, 3), v1)
+
+
+class TestActionAndExtremeKeywords(unittest.TestCase):
+    def rules(self):
+        from signal_tools import KeywordRules
+        return KeywordRules()
+
+    def test_hits(self):
+        r = self.rules()
+        for text in ("Enter here", "ENTER", "add on dip", "Add", "HOLD", "hold 600", "Candle close", "candles", "LOD", "lod held",
+                     "HOD break", "new hod!", "Entry 600c"):
+            self.assertEqual(r.classify(text), "strong", text)
+
+    def test_no_false_positives_inside_words(self):
+        r = self.rules()
+        for text in ("entered", "enterprise", "center", "address", "added", "adding", "holding", "threshold", "withhold",
+                     "candlestick", "plod", "shod", "method", "holds", "holder"):
+            self.assertEqual(r.classify(text), "", text)
+
+    def test_v4_migration_keeps_choices(self):
+        from signal_tools import migrate_keywords, KEYWORDS_VERSION
+        self.assertEqual(KEYWORDS_VERSION, 4)
+        v3 = migrate_keywords("TRIM|MYWORD|mu", 3)                  # user dropped ENTRY earlier
+        self.assertTrue(v3.startswith("TRIM|MYWORD|mu|"))
+        self.assertNotIn("ENTRY", v3.upper().split("|"))
+        for w in ("enter", "add", "hold", "candles?", "lod", "hod"):
+            self.assertIn(w, v3.split("|"))
+        self.assertNotIn("support", v3.split("|"))                 # older sets are not re-added
+        self.assertEqual(migrate_keywords("ADD|hod", 3).lower().split("|").count("add"), 1)
+        self.assertEqual(migrate_keywords(v3, 4), v3)
