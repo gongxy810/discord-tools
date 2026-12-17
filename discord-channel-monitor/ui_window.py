@@ -972,18 +972,6 @@ class SoundLibraryDialog(QDialog):
         return entry
 
 
-class AddLineEdit(QLineEdit):
-    """Enter adds the text instead of pressing the dialog's default button (Save)."""
-    submitted = pyqtSignal()
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            event.accept()
-            self.submitted.emit()
-        else:
-            super().keyPressEvent(event)
-
-
 class SettingsDialog(EdgeResizeMixin, QDialog):
     def __init__(self, parent=None, config=None):
         super().__init__(parent)
@@ -1510,10 +1498,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         for combo in self.watch_sound_combos + self.fav_sound_combos:
             combo.setToolTip(tr("settings.row_sound_tip"))
         self.special_title.setText(tr("settings.special_title"))
-        self.special_input.setPlaceholderText(tr("settings.special_ph"))
-        for button in (self.special_pick_btn, self.special_add_btn):
-            button.setText(tr("settings.special_add"))
-        self._set_special_note()
+        self.special_add_btn.setText(tr("settings.special_add"))
         self.refresh_special_members()
         self.fav_title.setText(tr("settings.fav_title"))
         self.fav_count_label.setText(tr("settings.fav_count"))
@@ -1766,7 +1751,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
 
     # ---- special members
     def _make_special_section(self) -> QFrame:
-        """Members whose every post goes to Bark: picked from the watch rows above or pasted.
+        """Members whose every post goes to Bark, picked from the watch rows above.
         Adding and removing takes effect at once (no Save needed)."""
         box = QFrame()
         box.setObjectName("GlassSection")
@@ -1780,25 +1765,15 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
 
         self.special_combo = QComboBox()
         self.special_combo.setIconSize(QSize(COMBO_AVATAR_SIZE, COMBO_AVATAR_SIZE))
-        self.special_input = AddLineEdit()
-        self.special_input.setPlaceholderText(tr("settings.special_ph"))
-        self.special_pick_btn = QPushButton(tr("settings.special_add"))
         self.special_add_btn = QPushButton(tr("settings.special_add"))
-        self.special_pick_btn.clicked.connect(lambda: self.add_special_members(self.special_combo.currentData()))
-        self.special_add_btn.clicked.connect(self._add_typed_special)
-        self.special_input.submitted.connect(self._add_typed_special)
-        for field, button in ((self.special_combo, self.special_pick_btn), (self.special_input, self.special_add_btn)):
-            button.setAutoDefault(False)
-            self.bg_buttons.append(button)
-            row = QHBoxLayout()
-            row.setSpacing(6)
-            row.addWidget(field, 1)
-            row.addWidget(button)
-            layout.addLayout(row)
-        self.special_note = QLabel()
-        self.special_note.setWordWrap(True)
-        self.special_note.hide()
-        layout.addWidget(self.special_note)
+        self.special_add_btn.setAutoDefault(False)
+        self.special_add_btn.clicked.connect(lambda: self.add_special_member(self.special_combo.currentData()))
+        self.bg_buttons.append(self.special_add_btn)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.special_combo, 1)
+        row.addWidget(self.special_add_btn)
+        layout.addLayout(row)
 
         rows = QWidget()
         rows.setObjectName("SpecialRows")
@@ -1843,7 +1818,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             if token.lower() not in special:
                 label = self._member_label(token)
                 self.special_combo.addItem(self._member_icon(token, label), label, token)
-        self.special_pick_btn.setEnabled(self.special_combo.count() > 0)
+        self.special_add_btn.setEnabled(self.special_combo.count() > 0)
         self.special_combo.setEnabled(self.special_combo.count() > 0)
         if not self.special_combo.count():
             self.special_combo.addItem(tr("settings.special_none_left"), None)
@@ -1878,37 +1853,14 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.special_scroll.setVisible(bool(self.special_members))
         self.special_scroll.setFixedHeight(min(5, max(1, len(self.special_members))) * 36)
 
-    def _set_special_note(self, text="", warning=False):
-        self.special_note.setText(text)
-        self.special_note.setVisible(bool(text))
-        color = "#F59E0B" if warning else pal(self.theme)["muted"]
-        self.special_note.setStyleSheet(f"color: {color}; font-size: 11px;")
-
-    def _add_typed_special(self):
-        unknown = self.add_special_members(self.special_input.text())
-        self.special_input.setText(", ".join(unknown))      # what was refused stays, to be fixed
-
-    def add_special_members(self, raw) -> list:
-        """Add one or more members; returns the tokens refused because no watch row has them."""
-        tokens = normalize_special_members(raw)
-        if not tokens:
-            return []
-        watched = {m.lower(): m for m in self.monitored_members()}
-        unknown = [t for t in tokens if t.lower() not in watched]
-        wanted = normalize_special_members(
-            self.special_members + [watched[t.lower()] for t in tokens if t.lower() in watched])
-        added = len(wanted) - len(self.special_members)
-        if added:
-            self._store_special_members(wanted)
-        if unknown:
-            self._set_special_note(tr("settings.special_unknown", ids=", ".join(unknown)), warning=True)
-        else:
-            self._set_special_note(tr("settings.special_added", n=added) if added else tr("settings.special_dup"))
-        return unknown
+    def add_special_member(self, token):
+        """Add the picked member (once); the pick list only offers members of the rows above."""
+        members = normalize_special_members(self.special_members + [token])
+        if members != self.special_members:
+            self._store_special_members(members)
 
     def remove_special_member(self, token):
         self._store_special_members([m for m in self.special_members if m != token])
-        self._set_special_note()
 
     def _store_special_members(self, members):
         self.special_members = members
