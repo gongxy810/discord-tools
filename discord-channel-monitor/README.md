@@ -94,7 +94,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - Settings → **Bark push**: turn it on, pick a level (**Time sensitive** by default, **Active**, **Critical** or **Passive**), and enter your **Bark key**. **Bark server** defaults to `https://api.day.app` or can point at your self-hosted server; the key field also accepts a full push URL.
 - Optional: **Bark group** (default `discord`), **Bark expiry** (default 600 s; how long the Bark app keeps the archived message, 0 = never expires), **Bark sound** (default `glass`), **Bark icon** (the speaker's avatar unless you set one) and **Bark title**.
 - Step-by-step guide: [Bark phone push setup](#bark-phone-push-setup). A live **Bark preview** in Settings shows the result without sending anything.
-- Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. Ordinary chat, noise-keyword messages and loaded history are never pushed.
+- Pushed once per message: every new message in a ⭐ Favorite channel, plus trade signals (entry / trim / stop-out) and **strong keyword** hits in your other monitored channels and members. **Special members** are pushed whatever they write. For everyone else, ordinary chat and noise-keyword messages are not pushed. Loaded history never is.
 - **Quiet hours do not mute Bark**: desktop pop-ups stay hidden, but alerts still reach your phone. Use iOS Focus / Do Not Disturb or the Bark switch to silence them.
 - Tapping the notification opens the message in Discord.
 - The title tells you what set it off: `⭐ #channel · trigger` for a Favorite channel, `👤 author · trigger · #channel` for a signal or keyword elsewhere. The body has the key details, and the message text (about 240 characters). The message link is not shown; tapping the notification opens it.
@@ -250,12 +250,15 @@ To keep the key out of the file, leave **Bark key** empty and set the environmen
 
 | Message | Pushed? |
 | --- | --- |
+| Any new message from a 🔔 **special member**, noise keywords included | ✅ |
 | Any new message in a ⭐ Favorite channel | ✅ |
 | Entry / trim / stop-out signal in your other monitored channels or members | ✅ |
 | **Strong keyword** hit in your other monitored channels or members | ✅ |
-| Ordinary chat outside Favorites | ❌ |
-| Anything matching a **noise keyword** (Favorites too) | ❌ |
+| Ordinary chat from anyone else outside Favorites | ❌ |
+| Anything else matching a **noise keyword** (Favorites too) | ❌ |
 | History loaded at startup | ❌ |
+
+**Special members** are managed in Settings, below the member watches: pick watched members from the list or paste their IDs. There is no limit, and changes apply at once. The list is saved as `special_members` in the config file. If a special member posts the same text again in the same channel within 10 seconds, it is pushed only once.
 
 Each message is pushed once. Quiet hours mute desktop pop-ups but **not** Bark.
 
