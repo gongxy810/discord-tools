@@ -69,6 +69,34 @@ def compiled_watches(watches) -> tuple:
     return parsed
 
 
+def normalize_special_members(raw) -> list:
+    """Special members (every post goes to Bark) as a clean list of tokens, any length: user IDs,
+    or names written as in a watch row. Accepts a list or pasted text, unwraps <@id> mentions,
+    splits IDs separated by spaces and drops repeats (case-insensitive), keeping the order."""
+    out, seen = [], set()
+    items = raw if isinstance(raw, (list, tuple, set)) else [raw]
+    for item in items:
+        if isinstance(item, bool) or not isinstance(item, (str, int)):
+            continue
+        for part in _split(str(item)):
+            words = [re.sub(r"^<@!?(\d+)>$", r"\1", w) for w in part.split()]
+            for token in (words if all(w.isdigit() for w in words) else [part]):
+                if token.lower() not in seen:
+                    seen.add(token.lower())
+                    out.append(token)
+    return out
+
+
+def is_special_member(message: dict, specials) -> bool:
+    """Whether the author is on the list; IDs and names match exactly like in a watch row."""
+    return bool(specials) and not _author_keys(message).isdisjoint(str(s).lower() for s in specials)
+
+
+def watched_members(watches) -> list:
+    """Every member token of the active watches, once each, in slot order."""
+    return list(dict.fromkeys(m for _guild, _channels, members in compiled_watches(watches) for m in members))
+
+
 def match_watch(message: dict, watches) -> int:
     """Index (in active_watches order) of the first watch the message matches, else -1."""
     return match_details(message, watches)[0]

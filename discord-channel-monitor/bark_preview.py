@@ -35,6 +35,10 @@ class DemoNames:
         return ""
 
     @staticmethod
+    def user_avatar_url(_user_id, _size=64):
+        return ""
+
+    @staticmethod
     def role_name(_role_id):
         return ""
 

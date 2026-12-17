@@ -27,7 +27,7 @@ from discord_listener import DiscordGatewayClient, extract_self_user, get_defaul
 from market_timer import recent_trading_days
 from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
 from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_key, toasts_allowed
-from member_watch import DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
+from member_watch import is_special_member, normalize_special_members, watched_members, DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
 from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
 from avatar_cache import AvatarDownloader, avatar_url, speaker_avatar_url
 from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
@@ -287,6 +287,7 @@ def load_config() -> dict:
         "fixed_expanded": True,
         "auto_hide": False,
         "member_watches": normalize_watches([], DEFAULT_SLOT_COUNT),
+        "special_members": [],       # every post of these members goes to Bark
         "member_filter": "ALL",
         "server_filter": "ALL",
         "remember_window_geometry": True,
@@ -308,6 +309,7 @@ def load_config() -> dict:
                 slots = max(1, min(MAX_SLOT_COUNT, int(cfg.get("watch_slots") or DEFAULT_SLOT_COUNT)))
                 cfg["watch_slots"] = slots
                 cfg["member_watches"] = normalize_watches(cfg.get("member_watches"), slots)
+                cfg["special_members"] = normalize_special_members(cfg.get("special_members"))
                 # Auto edge-hide is opt-in; old configs that never chose it stay expanded.
                 cfg["auto_hide"] = bool(user_cfg.get("auto_hide", False))
                 cfg["fixed_expanded"] = not cfg["auto_hide"]
@@ -375,10 +377,11 @@ def message_et_time(message) -> str:
     return moment.astimezone(NY_TZ).strftime("%m-%d %H:%M:%S")
 
 
-def bark_wanted(message: dict, rule: str, favorite: bool) -> bool:
-    """Favorite channels push everything but noise; elsewhere only a trade signal (entry / trim /
-    stop-out) or a strong-keyword hit does."""
-    return rule != "noise" and (favorite or rule == "strong" or is_trade_signal(message))
+def bark_wanted(message: dict, rule: str, favorite: bool, special: bool = False) -> bool:
+    """A special member's posts are always pushed, noise words included. Otherwise Favorite
+    channels push everything but noise; elsewhere only a trade signal (entry / trim / stop-out)
+    or a strong-keyword hit does."""
+    return special or rule != "noise" and (favorite or rule == "strong" or is_trade_signal(message))
 
 
 BARK_STATUS = {"entry": "ENTRY", "trim": "TRIM"}
@@ -393,7 +396,8 @@ def with_guild(message: dict, names=None) -> dict:
     return dict(message, guild_id=guild) if str(guild or "").isdigit() else message
 
 
-def bark_alert(message: dict, names, rules: KeywordRules, template: str, favorite: bool) -> tuple:
+def bark_alert(message: dict, names, rules: KeywordRules, template: str, favorite: bool,
+               special: bool = False) -> tuple:
     """(title, body, link, avatar url) of the push for `message`; shared by real pushes and the
     Settings preview."""
     parsed = custom_message_toast(message, names)
@@ -401,8 +405,9 @@ def bark_alert(message: dict, names, rules: KeywordRules, template: str, favorit
     text = resolve_mentions(message_text(message), names, message) or parsed.get("content", "")
     status = close_label(message) or BARK_STATUS.get(classify_message(message), "")
     words = strong_hits(rules, message)
-    # What set it off: the signal, else the keywords, else just a new Favorite message.
-    trigger = status or (tr("bark.keyword", words=", ".join(words)) if words else tr("bark.new_message"))
+    # What set it off: the signal, else the keywords, else the special member / a new Favorite message.
+    trigger = status or (tr("bark.keyword", words=", ".join(words)) if words
+                         else tr("bark.special") if special else tr("bark.new_message"))
     link = web_message_link(with_guild(message, names))
     title, body = bark_compose(parsed.get("channel_name", ""), parsed.get("author_name", ""), text,
                                extract_contract(text), status, message_et_time(message), template,
@@ -967,6 +972,18 @@ class SoundLibraryDialog(QDialog):
         return entry
 
 
+class AddLineEdit(QLineEdit):
+    """Enter adds the text instead of pressing the dialog's default button (Save)."""
+    submitted = pyqtSignal()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            self.submitted.emit()
+        else:
+            super().keyPressEvent(event)
+
+
 class SettingsDialog(EdgeResizeMixin, QDialog):
     def __init__(self, parent=None, config=None):
         super().__init__(parent)
@@ -1356,6 +1373,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.watch_count_spin.valueChanged.connect(self.set_watch_row_count)
         self.set_watch_row_count(self.watch_count_spin.value())
         body_layout.addWidget(watch_box)
+        body_layout.addWidget(self._make_special_section())
 
         # ⭐ 置顶/收藏频道（带单频道）: same style as the watch section; two-way synced with
         # the main panel's ⭐ area and its + button (same "favorite_channels" config).
@@ -1491,6 +1509,12 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             channel.setPlaceholderText(tr("settings.channel_opt_ph"))
         for combo in self.watch_sound_combos + self.fav_sound_combos:
             combo.setToolTip(tr("settings.row_sound_tip"))
+        self.special_title.setText(tr("settings.special_title"))
+        self.special_input.setPlaceholderText(tr("settings.special_ph"))
+        for button in (self.special_pick_btn, self.special_add_btn):
+            button.setText(tr("settings.special_add"))
+        self._set_special_note()
+        self.refresh_special_members()
         self.fav_title.setText(tr("settings.fav_title"))
         self.fav_count_label.setText(tr("settings.fav_count"))
         for (_w, channel, label) in self.fav_rows:
@@ -1521,6 +1545,9 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.keywords_help.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
         style_scroll_area(self.watch_scroll, theme)
         style_scroll_area(self.fav_scroll, theme)
+        style_scroll_area(self.special_scroll, theme)
+        style_combo_popup(self.special_combo, theme)
+        self.refresh_special_members()             # its Remove buttons carry the theme
         style_scroll_area(self.body_scroll, theme)
         for combo in [self.sound_choice_combo] + self.watch_sound_combos + self.fav_sound_combos:
             style_combo_popup(combo, theme)
@@ -1666,6 +1693,8 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         sound = self._make_row_sound_combo(watch.get("sound") or WATCH_DEFAULT_SOUND)
         row.addWidget(sound)
         self.watch_sound_combos.append(sound)
+        for field in (guild, members):
+            field.textChanged.connect(self.refresh_special_members)
         self.watch_rows_layout.insertWidget(self.watch_rows_layout.count() - 1, row_widget)
         return (row_widget, guild, members, channel)
 
@@ -1733,6 +1762,161 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             self.watch_rows.append(self._make_watch_row(len(self.watch_rows)))
         for i, (row_widget, *_rest) in enumerate(self.watch_rows):
             row_widget.setVisible(i < count)
+        self.refresh_special_members()
+
+    # ---- special members
+    def _make_special_section(self) -> QFrame:
+        """Members whose every post goes to Bark: picked from the watch rows above or pasted.
+        Adding and removing takes effect at once (no Save needed)."""
+        box = QFrame()
+        box.setObjectName("GlassSection")
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+        self.special_title = QLabel(tr("settings.special_title"))
+        self.special_title.setWordWrap(True)
+        self.special_title.setStyleSheet("font-weight: 600;")
+        layout.addWidget(self.special_title)
+
+        self.special_combo = QComboBox()
+        self.special_combo.setIconSize(QSize(COMBO_AVATAR_SIZE, COMBO_AVATAR_SIZE))
+        self.special_input = AddLineEdit()
+        self.special_input.setPlaceholderText(tr("settings.special_ph"))
+        self.special_pick_btn = QPushButton(tr("settings.special_add"))
+        self.special_add_btn = QPushButton(tr("settings.special_add"))
+        self.special_pick_btn.clicked.connect(lambda: self.add_special_members(self.special_combo.currentData()))
+        self.special_add_btn.clicked.connect(self._add_typed_special)
+        self.special_input.submitted.connect(self._add_typed_special)
+        for field, button in ((self.special_combo, self.special_pick_btn), (self.special_input, self.special_add_btn)):
+            button.setAutoDefault(False)
+            self.bg_buttons.append(button)
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            row.addWidget(field, 1)
+            row.addWidget(button)
+            layout.addLayout(row)
+        self.special_note = QLabel()
+        self.special_note.setWordWrap(True)
+        self.special_note.hide()
+        layout.addWidget(self.special_note)
+
+        rows = QWidget()
+        rows.setObjectName("SpecialRows")
+        rows.setStyleSheet("QWidget#SpecialRows { background: transparent; }")
+        self.special_rows_layout = QVBoxLayout(rows)
+        self.special_rows_layout.setContentsMargins(0, 0, self.ROWS_RIGHT_MARGIN, 0)
+        self.special_rows_layout.setSpacing(6)
+        self.special_rows_layout.addStretch()
+        self.special_scroll = QScrollArea()
+        self.special_scroll.setWidgetResizable(True)
+        self.special_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.special_scroll.setWidget(rows)
+        layout.addWidget(self.special_scroll)
+
+        self.special_members = normalize_special_members(self.config.get("special_members"))
+        self.special_remove_btns = {}        # token -> its Remove button
+        self.refresh_special_members()
+        return box
+
+    def monitored_members(self) -> list:
+        """Member tokens of the watch rows as typed right now (rows need a server ID too)."""
+        return watched_members([{"guild_id": g.text(), "members": m.text()} for g, m, _c in self.watch_inputs])
+
+    def _member_label(self, token) -> str:
+        names = getattr(self.parent(), "names", None)
+        name = names.user_name(token) if names is not None else ""
+        return f"{name} · {token}" if name and name != token else token
+
+    def _member_icon(self, token, label) -> QIcon:
+        avatar = getattr(self.parent(), "_member_combo_avatar", None)
+        return QIcon(avatar(token, label) if avatar is not None else initial_avatar_pixmap(label))
+
+    def refresh_special_members(self, *_):
+        """The pick list (watched, not special yet) and one row per special member."""
+        if not hasattr(self, "special_members"):
+            return                                # still building the watch rows
+        monitored = self.monitored_members()
+        known, special = {m.lower() for m in monitored}, {m.lower() for m in self.special_members}
+        current = self.special_combo.currentData()
+        self.special_combo.clear()
+        for token in monitored:
+            if token.lower() not in special:
+                label = self._member_label(token)
+                self.special_combo.addItem(self._member_icon(token, label), label, token)
+        self.special_pick_btn.setEnabled(self.special_combo.count() > 0)
+        self.special_combo.setEnabled(self.special_combo.count() > 0)
+        if not self.special_combo.count():
+            self.special_combo.addItem(tr("settings.special_none_left"), None)
+        self.special_combo.setCurrentIndex(max(0, self.special_combo.findData(current)))
+
+        while self.special_rows_layout.count() > 1:
+            old = self.special_rows_layout.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        self.special_remove_btns = {}
+        for token in self.special_members:
+            row_widget = QWidget()
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            label = self._member_label(token)
+            icon = QLabel()
+            icon.setPixmap(self._member_icon(token, label).pixmap(COMBO_AVATAR_SIZE, COMBO_AVATAR_SIZE))
+            text = QLabel(label if token.lower() in known else tr("settings.special_unwatched", member=label))
+            text.setTextFormat(Qt.TextFormat.PlainText)
+            if token.lower() not in known:
+                text.setStyleSheet("color: #F59E0B;")
+            remove = QPushButton(tr("settings.special_remove"))
+            remove.setAutoDefault(False)
+            remove.setStyleSheet(capsule_button_qss(self.theme))
+            remove.clicked.connect(lambda _=False, t=token: self.remove_special_member(t))
+            row.addWidget(icon)
+            row.addWidget(text, 1)
+            row.addWidget(remove)
+            self.special_remove_btns[token] = remove
+            self.special_rows_layout.insertWidget(self.special_rows_layout.count() - 1, row_widget)
+        self.special_scroll.setVisible(bool(self.special_members))
+        self.special_scroll.setFixedHeight(min(5, max(1, len(self.special_members))) * 36)
+
+    def _set_special_note(self, text="", warning=False):
+        self.special_note.setText(text)
+        self.special_note.setVisible(bool(text))
+        color = "#F59E0B" if warning else pal(self.theme)["muted"]
+        self.special_note.setStyleSheet(f"color: {color}; font-size: 11px;")
+
+    def _add_typed_special(self):
+        unknown = self.add_special_members(self.special_input.text())
+        self.special_input.setText(", ".join(unknown))      # what was refused stays, to be fixed
+
+    def add_special_members(self, raw) -> list:
+        """Add one or more members; returns the tokens refused because no watch row has them."""
+        tokens = normalize_special_members(raw)
+        if not tokens:
+            return []
+        watched = {m.lower(): m for m in self.monitored_members()}
+        unknown = [t for t in tokens if t.lower() not in watched]
+        wanted = normalize_special_members(
+            self.special_members + [watched[t.lower()] for t in tokens if t.lower() in watched])
+        added = len(wanted) - len(self.special_members)
+        if added:
+            self._store_special_members(wanted)
+        if unknown:
+            self._set_special_note(tr("settings.special_unknown", ids=", ".join(unknown)), warning=True)
+        else:
+            self._set_special_note(tr("settings.special_added", n=added) if added else tr("settings.special_dup"))
+        return unknown
+
+    def remove_special_member(self, token):
+        self._store_special_members([m for m in self.special_members if m != token])
+        self._set_special_note()
+
+    def _store_special_members(self, members):
+        self.special_members = members
+        self.config["special_members"] = list(members)
+        apply = getattr(self.parent(), "set_special_members", None)
+        if apply is not None:
+            apply(members)
+        self.refresh_special_members()
 
     @property
     def watch_inputs(self):
@@ -1800,6 +1984,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                 {"guild_id": g.text(), "members": m.text(), "channel_id": c.text(), "sound": snd.currentData()}
                 for (g, m, c), snd in zip(self.watch_inputs, self.watch_sound_combos)],
                 self.watch_count_spin.value()),
+            "special_members": list(self.special_members),
             "opacity": self.opacity_slider.value() / 100.0
         }
 
@@ -4907,6 +5092,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
         is_history = bool(data.get('_history_load'))
         if not is_history:
+            if self.is_special(data):      # before the catch-up buffer below: never late, never lost
+                self.bark_push(data)
             if self._loading_history:
                 self._pending_messages.append(data)
                 return
@@ -4994,6 +5181,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                       if int(m.get("id") or 0) > last and str(m.get("id")) not in self._toasted_ids]
             for message in missed:
                 self.mark_unread(message)
+                if self.is_special(message):       # all of them, not just the newest
+                    self.bark_push(message)
             if missed:
                 self.favorite_popup(missed[-1])
             recovered += missed
@@ -5040,26 +5229,60 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def bark_signal(self, message: dict, rule=None):
         """Bark for a monitored message outside Favorites, if bark_wanted()."""
         rule = self.keyword_rules().classify(message) if rule is None else rule
-        if bark_wanted(message, rule, favorite=False):
+        if bark_wanted(message, rule, favorite=False, special=self.is_special(message)):
             self.bark_push(message)
         else:
             bark_log_skip("condition not met (not a trade signal / strong keyword, or noise)",
                           message.get("id"), f"rule={rule!r}")
 
+    def is_special(self, message: dict) -> bool:
+        return is_special_member(message, self.config.get("special_members"))
+
+    def set_special_members(self, members):
+        """Settings added / removed somebody: in force for the next message, saved shortly after."""
+        self.config["special_members"] = normalize_special_members(members)
+        self.save_config_soon()
+
+    SPECIAL_REPEAT_SECONDS = 10.0
+
+    def _special_repeat(self, message: dict) -> bool:
+        """The same text by the same author in the same channel again within a few seconds (a
+        double post). Different texts and posts with files are never held back."""
+        text = " ".join(message_text(message).split())
+        if not text or message.get("attachments"):
+            return False
+        now = time.monotonic()
+        key = (str((message.get("author") or {}).get("id") or ""), str(message.get("channel_id") or ""), text)
+        recent = {k: t for k, t in getattr(self, "_special_recent", {}).items()
+                  if now - t < self.SPECIAL_REPEAT_SECONDS}
+        repeat = key in recent
+        recent.setdefault(key, now)
+        self._special_recent = recent
+        return repeat
+
     def bark_push(self, message: dict, favorite: bool = False):
         """Hand an alert to Bark, once per message id (returns at once; a worker thread sends).
+        A special member's post is pushed on arrival; the usual paths that see it later stay quiet.
         Not muted by quiet hours: those only silence the desktop pop-ups and sounds."""
         try:
             message_id = str(message.get("id") or "")
             if not self.config.get("bark_enabled"):
                 bark_log_skip("bark disabled", message_id)
                 return None
+            special = self.is_special(message)
             if message_id and message_id in self._barked_ids:
-                bark_log_skip("already pushed (dedup by message id)", message_id)
+                if not special:
+                    bark_log_skip("already pushed (dedup by message id)", message_id)
                 return None
             self._barked_ids.add(message_id)
+            if special:
+                if self._special_repeat(message):
+                    bark_log_skip("special member repeated the same text", message_id)
+                    return None
+                bark_log.info("Bark trigger: special member msg=%s", message_id or "-")
             return self.bark.push(*bark_alert(message, self.names, self.keyword_rules(),
-                                              self.config.get("bark_title", ""), favorite))
+                                              self.config.get("bark_title", ""), favorite and not special,
+                                              special=special))
         except Exception as e:
             bark_log.exception("Bark push crashed before sending (msg=%s)", message.get("id"))
             print(f"[DiscordChannelMonitor] Bark push skipped: {e}", file=sys.stderr)
