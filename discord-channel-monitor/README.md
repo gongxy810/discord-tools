@@ -258,7 +258,7 @@ To keep the key out of the file, leave **Bark key** empty and set the environmen
 | Anything else matching a **noise keyword** (Favorites too) | ❌ |
 | History loaded at startup | ❌ |
 
-**Special members** are managed in Settings, below the member watches: pick watched members from the list or paste their IDs. There is no limit, and changes apply at once. The list is saved as `special_members` in the config file. If a special member posts the same text again in the same channel within 10 seconds, it is pushed only once.
+**Special members** are managed in Settings, below the member watches: pick them from the drop-down, which always lists the members in the watch rows above. There is no limit, and changes apply at once. The list is saved as `special_members` in the config file. If a special member posts the same text again in the same channel within 10 seconds, it is pushed only once.
 
 Each message is pushed once. Quiet hours mute desktop pop-ups but **not** Bark.
 

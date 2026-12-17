@@ -8,9 +8,6 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtTest import QTest
-
 import member_watch
 import ui_window as ui
 
@@ -143,37 +140,63 @@ class TestSettings(SpecialCase):
         self.addCleanup(d.close)
         return d
 
+    @staticmethod
+    def options(d):
+        return [d.special_combo.itemData(i) for i in range(d.special_combo.count()) if d.special_combo.itemData(i)]
+
+    def pick(self, d, token):
+        d.special_combo.setCurrentIndex(d.special_combo.findData(token))
+        d.special_add_btn.click()
+
+    def test_only_a_drop_down_no_text_box(self):
+        d = self.dialog(self.window())
+        box = d.special_combo.parentWidget()
+        self.assertEqual(box.findChildren(ui.QLineEdit), [])
+        self.assertEqual([b.text() for b in box.findChildren(ui.QPushButton)].count(ui.tr("settings.special_add")), 1)
+
     def test_add_several_then_remove_applies_at_once(self):
         w = self.window(special=())
+        w.names._set("users", B, "Bob")
         d = self.dialog(w)
-        self.assertEqual([d.special_combo.itemData(i) for i in range(d.special_combo.count())], [A, B, C])
-        d.special_pick_btn.click()                                            # picked from the list
-        d.special_input.setText(f"{B} <@{C}> {A}")                             # pasted, one repeat
-        d.special_add_btn.click()
+        self.assertEqual(self.options(d), [A, B, C])
+        self.assertEqual(d.special_combo.itemText(1), f"Bob · {B}")
+        self.assertFalse(d.special_combo.itemIcon(1).isNull())
+        for token in (A, B, C):
+            self.pick(d, token)
         self.assertEqual(w.config["special_members"], [A, B, C])
-        self.assertEqual(d.special_input.text(), "")
+        self.assertEqual(self.options(d), [])                                 # nobody left to add
+        self.assertFalse(d.special_add_btn.isEnabled())
+        d.add_special_member(A)
+        d.add_special_member(None)
+        self.assertEqual(w.config["special_members"], [A, B, C])              # never twice
+        self.assertIn(f"Bob · {B}", [l.text() for l in d.special_scroll.findChildren(ui.QLabel)])
         w.handle_incoming_signal(post(1, author=B))                           # before any Save
         self.assertEqual(self.pushed(w), ["50001"])
         d.special_remove_btns[B].click()
+        self.assertEqual(self.options(d), [B])                                # offered again
         w.handle_incoming_signal(post(2, author=B))
         self.assertEqual(self.pushed(w), ["50001"])
         w.flush_config()
         self.assertEqual(self.saved[-1]["special_members"], [A, C])
         self.assertEqual(d.get_settings()["special_members"], [A, C])
 
-    def test_unwatched_id_is_refused_with_a_hint(self):
-        w = self.window(special=())
-        d = self.dialog(w)
-        d.special_input.setText(f"{A}, {STRANGER}")
-        QTest.keyClick(d.special_input, Qt.Key.Key_Return)                     # Enter adds, never saves
-        self.assertEqual(d.result(), 0)
-        self.assertEqual(w.config["special_members"], [A])
-        self.assertEqual(d.special_input.text(), STRANGER)
-        self.assertFalse(d.special_note.isHidden())
-        self.assertIn(STRANGER, d.special_note.text())
-        d.watch_inputs[0][1].setText(f"{A}, {B}, {STRANGER}")                  # watch them above, then retry
-        d.special_add_btn.click()
-        self.assertEqual(w.config["special_members"], [A, STRANGER])
+    def test_options_follow_the_member_rows_above(self):
+        d = self.dialog(self.window(special=(A,)))
+        guild, members, _channel = d.watch_inputs[0]
+        self.assertEqual(self.options(d), [B, C])
+        members.setText(f"{A}, {B}, {STRANGER}")                               # added above
+        self.assertEqual(self.options(d), [B, STRANGER, C])
+        d.special_combo.setCurrentIndex(d.special_combo.findData(C))
+        members.setText(A)                                                    # removed above
+        self.assertEqual(self.options(d), [C])
+        self.assertEqual(d.special_combo.currentData(), C)                    # the choice is kept
+        d.watch_count_spin.setValue(1)                                        # row 2 switched off
+        self.assertEqual(self.options(d), [])
+        d.watch_count_spin.setValue(2)
+        self.assertEqual(self.options(d), [C])
+        members.setText(f"{A}, {B}")
+        guild.setText("")                                                     # no server: not monitored
+        self.assertEqual(self.options(d), [C])
 
     def test_member_no_longer_watched_is_flagged_not_dropped(self):
         w = self.window(special=(A, STRANGER))
