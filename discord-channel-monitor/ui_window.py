@@ -27,7 +27,7 @@ from discord_listener import DiscordGatewayClient, extract_self_user, get_defaul
 from market_timer import recent_trading_days
 from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
 from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_key, toasts_allowed
-from member_watch import is_special_member, normalize_special_members, watched_members, DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
+from member_watch import is_special_member, normalize_special_members, normalize_special_member_sounds, watched_members, DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
 from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
 from avatar_cache import AvatarDownloader, avatar_url, speaker_avatar_url
 from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
@@ -288,6 +288,7 @@ def load_config() -> dict:
         "auto_hide": False,
         "member_watches": normalize_watches([], DEFAULT_SLOT_COUNT),
         "special_members": [],       # every post of these members goes to Bark
+        "special_member_sounds": {}, # member token -> tone id / "default" / "mute"
         "member_filter": "ALL",
         "server_filter": "ALL",
         "remember_window_geometry": True,
@@ -310,6 +311,8 @@ def load_config() -> dict:
                 cfg["watch_slots"] = slots
                 cfg["member_watches"] = normalize_watches(cfg.get("member_watches"), slots)
                 cfg["special_members"] = normalize_special_members(cfg.get("special_members"))
+                cfg["special_member_sounds"] = normalize_special_member_sounds(
+                    cfg.get("special_member_sounds"), cfg["special_members"])
                 # Auto edge-hide is opt-in; old configs that never chose it stay expanded.
                 cfg["auto_hide"] = bool(user_cfg.get("auto_hide", False))
                 cfg["fixed_expanded"] = not cfg["auto_hide"]
@@ -1617,7 +1620,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
     def _relabel_follow_items(self, *_):
         """Row drop-downs name the global tone they follow; kept in step with the global combo."""
         text = tr("sound.follow", name=self._global_tone_name())
-        for combo in self.watch_sound_combos + self.fav_sound_combos:
+        for combo in self.watch_sound_combos + self.fav_sound_combos + self._special_sound_combos():
             index = combo.findData(SOUND_FOLLOW_GLOBAL)
             if index >= 0:
                 combo.setItemText(index, text)
@@ -1636,7 +1639,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         """Re-fill every tone drop-down (language switch, sounds imported / deleted)."""
         fill_sound_combo(self.sound_choice_combo, self.sound_library,
                          self.sound_choice_combo.currentData(), follow=False)
-        for combo in self.watch_sound_combos + self.fav_sound_combos:
+        for combo in self.watch_sound_combos + self.fav_sound_combos + self._special_sound_combos():
             fill_sound_combo(combo, self.sound_library, combo.currentData(), follow=True,
                              global_name=self._global_tone_name())
 
@@ -1789,7 +1792,11 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         layout.addWidget(self.special_scroll)
 
         self.special_members = normalize_special_members(self.config.get("special_members"))
+        self.special_sounds = normalize_special_member_sounds(self.config.get("special_member_sounds"),
+                                                              self.special_members)
         self.special_remove_btns = {}        # token -> its Remove button
+        self.special_sound_combos = {}       # token -> its tone drop-down
+        self.special_preview_btns = {}       # token -> its ▶ button
         self.refresh_special_members()
         return box
 
@@ -1829,6 +1836,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             old.hide()
             old.deleteLater()
         self.special_remove_btns = {}
+        self.special_sound_combos, self.special_preview_btns = {}, {}
         for token in self.special_members:
             row_widget = QWidget()
             row = QHBoxLayout(row_widget)
@@ -1845,10 +1853,24 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             remove.setAutoDefault(False)
             remove.setStyleSheet(capsule_button_qss(self.theme))
             remove.clicked.connect(lambda _=False, t=token: self.remove_special_member(t))
+            sound = self._make_row_sound_combo(self.special_sounds.get(token, SOUND_FOLLOW_GLOBAL))
+            sound.setToolTip(tr("settings.special_sound_tip"))
+            preview = QPushButton("▶")
+            preview.setAutoDefault(False)
+            preview.setFixedWidth(34)
+            preview.setStyleSheet(capsule_button_qss(self.theme))
+            preview.clicked.connect(lambda _=False, c=sound: self.preview_sound(c.currentData()))
+            sound.currentIndexChanged.connect(
+                lambda *_, t=token, c=sound: self.set_special_member_sound(t, c.currentData()))
             row.addWidget(icon)
             row.addWidget(text, 1)
+            row.addWidget(sound)
+            row.addWidget(preview)
             row.addWidget(remove)
             self.special_remove_btns[token] = remove
+            self.special_sound_combos[token] = sound
+            self.special_preview_btns[token] = preview
+            self._update_special_preview(token)
             self.special_rows_layout.insertWidget(self.special_rows_layout.count() - 1, row_widget)
         self.special_scroll.setVisible(bool(self.special_members))
         self.special_scroll.setFixedHeight(min(5, max(1, len(self.special_members))) * 36)
@@ -1864,11 +1886,36 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
 
     def _store_special_members(self, members):
         self.special_members = members
+        self.special_sounds = normalize_special_member_sounds(self.special_sounds, members)
         self.config["special_members"] = list(members)
+        self.config["special_member_sounds"] = dict(self.special_sounds)
         apply = getattr(self.parent(), "set_special_members", None)
         if apply is not None:
-            apply(members)
+            apply(members, self.special_sounds)
         self.refresh_special_members()
+
+    def _special_sound_combos(self) -> list:
+        return list(getattr(self, "special_sound_combos", {}).values())
+
+    def _update_special_preview(self, token):
+        """▶ is greyed out on a muted member; its tooltip says global mute wins."""
+        button, combo = self.special_preview_btns.get(token), self.special_sound_combos.get(token)
+        if button is None or combo is None:
+            return
+        muted = combo.currentData() == SOUND_MUTE
+        button.setEnabled(not muted)
+        button.setToolTip(tr("settings.special_muted_tip") if muted else tr("settings.special_preview_tip"))
+
+    def set_special_member_sound(self, token, value):
+        """Tone picked for one special member: in force and saved at once (no Save needed)."""
+        if token not in self.special_members or not value:
+            return
+        self.special_sounds = dict(self.special_sounds, **{token: value})
+        self.config["special_member_sounds"] = dict(self.special_sounds)
+        apply = getattr(self.parent(), "set_special_member_sounds", None)
+        if apply is not None:
+            apply(self.special_sounds)
+        self._update_special_preview(token)
 
     @property
     def watch_inputs(self):
@@ -1937,6 +1984,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                 for (g, m, c), snd in zip(self.watch_inputs, self.watch_sound_combos)],
                 self.watch_count_spin.value()),
             "special_members": list(self.special_members),
+            "special_member_sounds": dict(self.special_sounds),
             "opacity": self.opacity_slider.value() / 100.0
         }
 
@@ -5190,9 +5238,18 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def is_special(self, message: dict) -> bool:
         return is_special_member(message, self.config.get("special_members"))
 
-    def set_special_members(self, members):
-        """Settings added / removed somebody: in force for the next message, saved shortly after."""
+    def set_special_members(self, members, sounds=None):
+        """Settings added / removed somebody: in force for the next message, saved shortly after.
+        Tones of removed members are dropped; members without one follow the global tone."""
         self.config["special_members"] = normalize_special_members(members)
+        self.config["special_member_sounds"] = normalize_special_member_sounds(
+            self.config.get("special_member_sounds") if sounds is None else sounds, self.config["special_members"])
+        self.save_config_soon()
+
+    def set_special_member_sounds(self, sounds):
+        """One special member's tone changed in Settings: in force at once, saved shortly after."""
+        self.config["special_member_sounds"] = normalize_special_member_sounds(
+            sounds, self.config.get("special_members"))
         self.save_config_soon()
 
     SPECIAL_REPEAT_SECONDS = 10.0
