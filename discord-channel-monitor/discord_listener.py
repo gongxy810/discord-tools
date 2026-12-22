@@ -6,7 +6,7 @@ import random
 from contextlib import suppress
 from typing import Callable, Optional, List, Union
 import websockets
-from connection_diagnostics import record_status, exception_reason
+from connection_diagnostics import record_status, record_event, exception_reason
 from alert_parser import embed_text
 
 def get_default_discord_token() -> str:
@@ -54,6 +54,12 @@ class DiscordGatewayClient:
     MAX_FAILURES = 5
     NETWORK_COOLDOWN_SECONDS = 300.0
     STABLE_SECONDS = 300.0
+    # Discord moves sessions between servers every few hours (OP 7) and network paths blip.
+    # A session that ran at least this long is resumed at once instead of backing off.
+    QUICK_RESUME_AFTER_SECONDS = 30.0
+    # Close code for leaving a session we want to RESUME: 1000 / 1001 would end the session
+    # on Discord's side, so the RESUME that follows was always refused (OP 9).
+    RESUME_CLOSE_CODE = 4000
 
     NAME_EVENTS = {"READY", "GUILD_CREATE", "GUILD_UPDATE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_CREATE", "THREAD_UPDATE",
                    "GUILD_ROLE_CREATE", "GUILD_ROLE_UPDATE"}
@@ -81,6 +87,7 @@ class DiscordGatewayClient:
         self._main_task = None
         self.is_running = False
         self.reconnect_count = 0
+        self.down_since = None       # loop time the last working session was lost
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -143,6 +150,30 @@ class DiscordGatewayClient:
             await asyncio.sleep(min(1.0, remaining))
         return False
 
+    def _record_drop(self, info, session_age, attempt):
+        """Log why the connection ended (no payloads): reason, opcode, close code, session age."""
+        if self.down_since is None and session_age is not None:
+            self.down_since = asyncio.get_running_loop().time()
+        record_event("disconnected", reason=info.get("reason"), op=info.get("op"),
+                     resumable=info.get("resumable"), close_code=info.get("close_code"),
+                     close_reason=info.get("close_reason"), error=info.get("error"),
+                     session_age_s=None if session_age is None else round(session_age, 1),
+                     attempt=attempt, seq=self.seq, will_resume=bool(self.session_id and self.seq is not None))
+
+    def _record_up(self, mode, replayed):
+        downtime = None
+        if self.down_since is not None:
+            downtime = round(asyncio.get_running_loop().time() - self.down_since, 1)
+        self.down_since = None
+        record_event("connected", mode=mode, downtime_s=downtime, replayed_events=replayed)
+
+    @staticmethod
+    def _close_info(exc) -> dict:
+        received = getattr(exc, "rcvd", None)
+        reason = str(getattr(received, "reason", "") or "")[:80] or None
+        return {"close_code": getattr(received, "code", None), "close_reason": reason,
+                "sent_code": getattr(getattr(exc, "sent", None), "code", None)}
+
     async def _connect_gateway(self):
         while self.is_running:
             if not self.should_connect():
@@ -151,6 +182,9 @@ class DiscordGatewayClient:
             self._notify_status("正在连接 Discord Gateway...")
             ready_at = None
             reason = "服务器要求重连"
+            info = {"reason": "server_closed"}           # why this connection ended
+            replayed = 0                                 # dispatches before RESUMED = missed events
+            mode = "resume" if self.session_id and self.seq is not None else "identify"
             try:
                 url = (self.resume_url.rstrip("/") + "/?v=9&encoding=json") if self.session_id and self.resume_url else self.GATEWAY_URL
                 async with websockets.connect(url, ping_interval=None, open_timeout=15, close_timeout=3, max_size=self.MAX_MESSAGE_BYTES) as ws:
@@ -199,13 +233,16 @@ class DiscordGatewayClient:
                             await asyncio.sleep(heartbeat_interval * random.random())
                             while self.is_running:
                                 if not acknowledged:
+                                    info.update(reason="heartbeat_ack_timeout",
+                                                heartbeat_s=round(heartbeat_interval, 1))
                                     self._notify_status("🟡 心跳未确认，恢复连接中...")
-                                    await ws.close(code=4000)
+                                    await ws.close(code=self.RESUME_CLOSE_CODE)
                                     return
                                 try:
                                     await send_heartbeat()
                                 except Exception:
-                                    await ws.close(code=4000)
+                                    info.update(reason="heartbeat_send_failed")
+                                    await ws.close(code=self.RESUME_CLOSE_CODE)
                                     return
                                 await asyncio.sleep(heartbeat_interval)
 
@@ -221,6 +258,8 @@ class DiscordGatewayClient:
                             if s is not None:
                                 self.seq = s
 
+                            if op == 0 and mode == "resume" and ready_at is None and t != "RESUMED":
+                                replayed += 1
                             if op == 0 and self.on_event_callback and t in self.NAME_EVENTS:
                                 with suppress(Exception):
                                     self.on_event_callback(t, msg.get("d") or {})
@@ -235,10 +274,12 @@ class DiscordGatewayClient:
                                 self.resume_url = msg["d"].get("resume_gateway_url")
                                 if ready_at is None:
                                     ready_at = asyncio.get_running_loop().time()
+                                self._record_up("identify", None)
                                 self._notify_status("🟢 已连接，Discord 频道实时监控中")
                             elif op == 0 and t == "RESUMED":
                                 if ready_at is None:
                                     ready_at = asyncio.get_running_loop().time()
+                                self._record_up("resume", replayed)
                                 self._notify_status("🟢 会话已恢复，Discord 频道实时监控中")
                             elif op == 0 and t == "MESSAGE_CREATE":
                                 data = with_embed_text(msg.get("d", {}))
@@ -246,11 +287,16 @@ class DiscordGatewayClient:
                                     self.on_message_callback(data)
 
                             elif op in (7, 9):
+                                resumable = op == 7 or bool(msg.get("d"))
+                                info = {"reason": "op7_reconnect" if op == 7 else "op9_invalid_session",
+                                        "op": op, "resumable": resumable}
                                 self._notify_status("🟡 收到重新鉴权信号，重连中...")
-                                if op == 9:
-                                    if not msg.get("d"):
-                                        self.session_id = self.seq = self.resume_url = None
-                                        self._notify_status("🟡 会话失效，重新建立连接")
+                                if not resumable:
+                                    self.session_id = self.seq = self.resume_url = None
+                                    self._notify_status("🟡 会话失效，重新建立连接")
+                                # Not 1000: that would end the session Discord asked us to resume.
+                                with suppress(Exception):
+                                    await ws.close(code=self.RESUME_CLOSE_CODE)
                                 break
 
                     finally:
@@ -281,9 +327,28 @@ class DiscordGatewayClient:
                     self._notify_status("🟡 会话失效，重新连接中")
 
                 reason = exception_reason(e)
+                if info.get("reason") == "server_closed":
+                    info = {"reason": "connect_failed" if ready_at is None and "Closed" not in type(e).__name__
+                            else "connection_closed", "error": reason}
+                info.update({k: v for k, v in self._close_info(e).items() if v is not None})
 
+            now = asyncio.get_running_loop().time()
+            session_age = None if ready_at is None else now - ready_at
+            self._record_drop(info, session_age, self.reconnect_count + 1)
             if not self.is_running or not self.should_connect():
                 return
+            if session_age is not None and session_age >= self.QUICK_RESUME_AFTER_SECONDS:
+                # A working session ended (OP 7 / OP 9 / heartbeat / network blip): come back at
+                # once. Discord asks for a 1-5 s random wait after OP 9.
+                self.reconnect_count = 0
+                delay = random.uniform(1.0, 5.0 if info.get("op") == 9 else 3.0)
+                label = {"op7_reconnect": "OP 7 Reconnect", "op9_invalid_session": "OP 9 Invalid Session",
+                         "heartbeat_ack_timeout": "Heartbeat ACK timeout"}.get(info.get("reason"), reason)
+                self._notify_status(f"🟡 快速重连 ({label})，{delay:.0f}秒后恢复会话")
+                record_event("retry", delay_s=round(delay, 1), quick=True)
+                if not await self._wait_before_retry(delay):
+                    return
+                continue
             # A short READY/RESUMED must not reset a reconnect storm.
             if ready_at is not None and asyncio.get_running_loop().time() - ready_at >= self.STABLE_SECONDS:
                 self.reconnect_count = 0
@@ -296,6 +361,7 @@ class DiscordGatewayClient:
                 self.reconnect_count = 0
                 continue
             delay = min(60.0, 10.0 * 2 ** (self.reconnect_count - 1) + random.uniform(0, 3))
+            record_event("retry", delay_s=round(delay, 1), quick=False, failures=self.reconnect_count)
             self._notify_status(f"🟡 断开 ({reason})，{delay:.0f}秒后重连 ({self.reconnect_count}/{self.MAX_FAILURES})")
             if not await self._wait_before_retry(delay):
                 return

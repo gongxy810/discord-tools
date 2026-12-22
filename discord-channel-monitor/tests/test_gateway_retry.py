@@ -11,6 +11,7 @@ class Socket:
     def __init__(self, messages):
         self.recv = AsyncMock(side_effect=[json.dumps(m) for m in messages])
         self.send = AsyncMock()
+        self.close = AsyncMock()
 
     async def __aenter__(self):
         return self
@@ -21,9 +22,10 @@ class Socket:
 
 class TestGatewayRetry(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        diagnostic = patch('discord_listener.record_status')
-        diagnostic.start()
-        self.addCleanup(diagnostic.stop)
+        for name in ('record_status', 'record_event'):
+            diagnostic = patch(f'discord_listener.{name}')
+            setattr(self, name, diagnostic.start())
+            self.addCleanup(diagnostic.stop)
 
     async def test_final_status_keeps_close_codes(self):
         exc = RuntimeError('secret-token must not be logged')
@@ -148,3 +150,98 @@ class TestGatewayRetry(unittest.IsolatedAsyncioTestCase):
             await client._connect_gateway()
         self.assertEqual(client.reconnect_count, 1)
         wait.assert_awaited_once()
+
+
+HELLO = {'op': 10, 'd': {'heartbeat_interval': 45000}}
+READY = {'op': 0, 't': 'READY', 's': 1, 'd': {'session_id': 'sess', 'resume_gateway_url': 'wss://resume.example'}}
+
+
+class TestQuickResume(unittest.IsolatedAsyncioTestCase):
+    """A working session that Discord ends (OP 7 / OP 9) or the network drops is resumed at once,
+    with a close code that keeps the session alive, and every step is logged."""
+
+    def setUp(self):
+        self.events = []
+        for name in ('record_status', 'record_event'):
+            target = patch(f'discord_listener.{name}',
+                           side_effect=(lambda e, **f: self.events.append(dict(f, event=e))) if name == 'record_event' else None)
+            target.start()
+            self.addCleanup(target.stop)
+
+    def client(self):
+        statuses = []
+        client = DiscordGatewayClient('offline', '123', lambda m: None, statuses.append)
+        client.is_running = True
+        client.QUICK_RESUME_AFTER_SECONDS = 0      # the session in these tests is only milliseconds old
+        return client, statuses
+
+    async def run_sockets(self, client, sockets, waits):
+        with patch('discord_listener.websockets.connect', side_effect=sockets) as connect, \
+             patch.object(client, '_wait_before_retry', AsyncMock(side_effect=waits)) as wait:
+            await client._connect_gateway()
+        return connect, wait
+
+    async def test_op7_closes_with_4000_and_resumes_quickly(self):
+        client, statuses = self.client()
+        first = Socket([HELLO, READY, {'op': 0, 't': 'MESSAGE_CREATE', 's': 2, 'd': {'channel_id': '9'}}, {'op': 7, 'd': None}])
+        second = Socket([HELLO, {'op': 0, 't': 'MESSAGE_CREATE', 's': 3, 'd': {'channel_id': '9'}},
+                         {'op': 0, 't': 'RESUMED', 's': 4, 'd': {}}, {'op': 7, 'd': None}])
+        connect, wait = await self.run_sockets(client, [first, second], [True, False])
+        first.close.assert_awaited_with(code=4000)
+        self.assertLessEqual(wait.call_args_list[0].args[0], 3)            # not 10-60 s backoff
+        self.assertEqual(client.reconnect_count, 0)
+        self.assertEqual(connect.call_args_list[1].args[0], 'wss://resume.example/?v=9&encoding=json')
+        resume = json.loads(second.send.await_args_list[0].args[0])
+        self.assertEqual((resume['op'], resume['d']['session_id'], resume['d']['seq']), (6, 'sess', 2))
+        self.assertIn('快速重连 (OP 7 Reconnect)', '\n'.join(statuses))
+        drop = next(e for e in self.events if e['event'] == 'disconnected')
+        self.assertEqual((drop['reason'], drop['op'], drop['will_resume']), ('op7_reconnect', 7, True))
+        up = [e for e in self.events if e['event'] == 'connected']
+        self.assertEqual([(e['mode'], e.get('replayed_events')) for e in up], [('identify', None), ('resume', 1)])
+        self.assertIsNotNone(up[1]['downtime_s'])
+        self.assertNotIn('offline', json.dumps(self.events))                 # never the token
+
+    async def test_op9_not_resumable_identifies_after_a_short_wait(self):
+        client, _statuses = self.client()
+        first = Socket([HELLO, READY, {'op': 9, 'd': False}])
+        second = Socket([HELLO, READY, {'op': 7}])
+        with patch('discord_listener.random.uniform', side_effect=lambda a, b: b):
+            _connect, wait = await self.run_sockets(client, [first, second], [True, False])
+        self.assertEqual(wait.call_args_list[0].args[0], 5)                  # Discord: wait 1-5 s
+        self.assertEqual(json.loads(second.send.await_args_list[0].args[0])['op'], 2)
+        drop = next(e for e in self.events if e['event'] == 'disconnected')
+        self.assertEqual((drop['reason'], drop['resumable'], drop['will_resume']), ('op9_invalid_session', False, False))
+
+    async def test_network_drop_logs_close_code_and_reason(self):
+        client, _statuses = self.client()
+        closed = ConnectionError('gone')
+        closed.rcvd = SimpleNamespace(code=1006, reason='abnormal')
+        first = Socket([HELLO, READY])
+        first.recv.side_effect = [json.dumps(HELLO), json.dumps(READY), closed]
+        await self.run_sockets(client, [first], [False])
+        drop = next(e for e in self.events if e['event'] == 'disconnected')
+        self.assertEqual((drop['close_code'], drop['close_reason']), (1006, 'abnormal'))
+        self.assertEqual(drop['error'], 'ConnectionError server=1006')
+
+    async def test_short_sessions_still_back_off(self):
+        client, _statuses = self.client()
+        client.QUICK_RESUME_AFTER_SECONDS = 3600
+        await self.run_sockets(client, [Socket([HELLO, READY, {'op': 7}])], [False])
+        retry = next(e for e in self.events if e['event'] == 'retry')
+        self.assertFalse(retry['quick'])
+        self.assertGreaterEqual(retry['delay_s'], 10)
+
+
+class TestDiagnosticsFile(unittest.TestCase):
+    def test_events_are_appended_and_rotated(self):
+        import tempfile
+        from pathlib import Path
+        import connection_diagnostics as diag
+        with tempfile.TemporaryDirectory() as tmp, patch.object(diag, 'PATH', Path(tmp) / 'c.jsonl'), \
+                patch.object(diag, 'MAX_BYTES', 200):
+            for i in range(6):
+                diag.record_event('disconnected', reason='op7_reconnect', close_code=None, attempt=i)
+            lines = [json.loads(l) for l in diag.PATH.read_text(encoding='utf-8').splitlines()]
+            self.assertTrue(diag.PATH.with_name('c.jsonl.1').exists())
+            self.assertEqual(lines[-1]['attempt'], 5)
+            self.assertNotIn('close_code', lines[-1])
