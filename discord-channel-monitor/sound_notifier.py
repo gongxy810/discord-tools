@@ -21,7 +21,7 @@ import time
 
 from active_hours import is_active
 from favorites import normalize_favorites
-from member_watch import active_watches, match_watch
+from member_watch import active_watches, match_watch, special_member_sound
 from sound_importer import CUSTOM_PREFIX, SoundLibrary
 
 SOUNDS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "sounds")
@@ -49,12 +49,17 @@ def is_follow_global(choice) -> bool:
 
 def message_sound_choice(cfg: dict, message: dict) -> str:
     """Tone for a live message, or MUTE.
+    - Special member (author on special_members): their own tone decides, strictly: a tone id,
+      "mute", or "default" = the global tone. Checked first, before Favorites and watches.
     - Favourite channel: its own tone or "mute" decides; on "default" (also when missing) a
       matching member watch's own tone may still apply, otherwise the global tone. A muted
       watch never silences a favourite channel.
     - Member watch only: its own tone, "default" = global, "mute" or missing = no tone.
     - Anything else (channel groups): the global tone (sound_choice)."""
     cfg = cfg or {}
+    special = special_member_sound(message or {}, cfg.get("special_members"), cfg.get("special_member_sounds"))
+    if special is not None:
+        return MUTE if special == MUTE else sound_settings(cfg)["sound_choice"] if is_follow_global(special) else special
     channel_id = str((message or {}).get("channel_id") or "")
     fav = next((f for f in normalize_favorites(cfg.get("favorite_channels")) if f["channel_id"] == channel_id), None)
     if fav is not None and not is_follow_global(fav.get("sound")):

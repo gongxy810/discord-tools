@@ -92,6 +92,32 @@ def is_special_member(message: dict, specials) -> bool:
     return bool(specials) and not _author_keys(message).isdisjoint(str(s).lower() for s in specials)
 
 
+def normalize_special_member_sounds(raw, members) -> dict:
+    """{member token: tone} for exactly the special members: a tone id, "default" (follow the
+    global tone) or "mute". Members without an entry (old configs) get "default"; entries for
+    members no longer on the list are dropped. Keys match tokens case-insensitively."""
+    raw = raw if isinstance(raw, dict) else {}
+    by_lower = {str(k).lower(): v for k, v in raw.items()}
+    out = {}
+    for token in members or ():
+        value = by_lower.get(str(token).lower())
+        out[token] = value.strip() if isinstance(value, str) and value.strip() else "default"
+    return out
+
+
+def special_member_sound(message: dict, specials, sounds):
+    """The special member's own tone for this message's author, or None if not special."""
+    if not specials:
+        return None
+    keys = _author_keys(message or {})
+    sounds = sounds if isinstance(sounds, dict) else {}
+    lowered = {str(k).lower(): v for k, v in sounds.items()}
+    for token in specials:
+        if str(token).lower() in keys:
+            return lowered.get(str(token).lower()) or "default"
+    return None
+
+
 def watched_members(watches) -> list:
     """Every member token of the active watches, once each, in slot order."""
     return list(dict.fromkeys(m for _guild, _channels, members in compiled_watches(watches) for m in members))
