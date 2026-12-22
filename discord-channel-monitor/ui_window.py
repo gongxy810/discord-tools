@@ -27,7 +27,7 @@ from discord_listener import DiscordGatewayClient, extract_self_user, get_defaul
 from market_timer import recent_trading_days
 from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
 from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_key, toasts_allowed
-from member_watch import is_special_member, normalize_special_members, normalize_special_member_sounds, watched_members, DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
+from member_watch import is_special_member, normalize_special_members, normalize_special_member_sounds, special_member_sound, watched_members, DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
 from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
 from avatar_cache import AvatarDownloader, avatar_url, speaker_avatar_url
 from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
@@ -45,7 +45,7 @@ from alert_parser import classify_message, message_text
 from bark_preview import BarkPreview
 from bark_notifier import (DEFAULTS as BARK_DEFAULTS, DEFAULT_LEVEL as BARK_DEFAULT_LEVEL, LEVELS as BARK_LEVELS,
                            MAX_TTL as BARK_MAX_TTL, BarkNotifier, compose as bark_compose, migrate as migrate_bark,
-                           setup_file_log as setup_bark_log, log_skip as bark_log_skip, log as bark_log, sound_of as bark_sound_of, ttl_of as bark_ttl_of)
+                           setup_file_log as setup_bark_log, log_skip as bark_log_skip, log as bark_log, sound_of as bark_sound_of, member_sound as bark_member_sound, RINGTONES as BARK_RINGTONES, ttl_of as bark_ttl_of)
 from signal_tools import (KEYWORDS_VERSION, migrate_keywords, ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
                           extract_contract, is_close_signal, is_trade_signal, message_link, strip_jump_links, web_message_link, close_label, strong_hits,
                           resolve_mentions, rule_is_valid)
@@ -289,6 +289,7 @@ def load_config() -> dict:
         "member_watches": normalize_watches([], DEFAULT_SLOT_COUNT),
         "special_members": [],       # every post of these members goes to Bark
         "special_member_sounds": {}, # member token -> tone id / "default" / "mute"
+        "special_member_bark_sounds": {},  # member token -> Bark ringtone / "default" / "mute"
         "member_filter": "ALL",
         "server_filter": "ALL",
         "remember_window_geometry": True,
@@ -313,6 +314,8 @@ def load_config() -> dict:
                 cfg["special_members"] = normalize_special_members(cfg.get("special_members"))
                 cfg["special_member_sounds"] = normalize_special_member_sounds(
                     cfg.get("special_member_sounds"), cfg["special_members"])
+                cfg["special_member_bark_sounds"] = normalize_special_member_sounds(
+                    cfg.get("special_member_bark_sounds"), cfg["special_members"])
                 # Auto edge-hide is opt-in; old configs that never chose it stay expanded.
                 cfg["auto_hide"] = bool(user_cfg.get("auto_hide", False))
                 cfg["fixed_expanded"] = not cfg["auto_hide"]
@@ -1795,7 +1798,10 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.special_sounds = normalize_special_member_sounds(self.config.get("special_member_sounds"),
                                                               self.special_members)
         self.special_remove_btns = {}        # token -> its Remove button
+        self.special_bark_sounds = normalize_special_member_sounds(
+            self.config.get("special_member_bark_sounds"), self.special_members)
         self.special_sound_combos = {}       # token -> its tone drop-down
+        self.special_bark_combos = {}        # token -> its Bark ringtone drop-down
         self.special_preview_btns = {}       # token -> its ▶ button
         self.refresh_special_members()
         return box
@@ -1836,7 +1842,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             old.hide()
             old.deleteLater()
         self.special_remove_btns = {}
-        self.special_sound_combos, self.special_preview_btns = {}, {}
+        self.special_sound_combos, self.special_preview_btns, self.special_bark_combos = {}, {}, {}
         for token in self.special_members:
             row_widget = QWidget()
             row = QHBoxLayout(row_widget)
@@ -1864,9 +1870,14 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                 lambda *_, t=token, c=sound: self.set_special_member_sound(t, c.currentData()))
             row.addWidget(icon)
             row.addWidget(text, 1)
+            bark = self._make_bark_ringtone_combo(self.special_bark_sounds.get(token, "default"))
+            bark.currentIndexChanged.connect(
+                lambda *_, t=token, c=bark: self.set_special_member_bark_sound(t, c.currentData()))
             row.addWidget(sound)
             row.addWidget(preview)
+            row.addWidget(bark)
             row.addWidget(remove)
+            self.special_bark_combos[token] = bark
             self.special_remove_btns[token] = remove
             self.special_sound_combos[token] = sound
             self.special_preview_btns[token] = preview
@@ -1887,12 +1898,42 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
     def _store_special_members(self, members):
         self.special_members = members
         self.special_sounds = normalize_special_member_sounds(self.special_sounds, members)
+        self.special_bark_sounds = normalize_special_member_sounds(self.special_bark_sounds, members)
         self.config["special_members"] = list(members)
         self.config["special_member_sounds"] = dict(self.special_sounds)
+        self.config["special_member_bark_sounds"] = dict(self.special_bark_sounds)
         apply = getattr(self.parent(), "set_special_members", None)
         if apply is not None:
-            apply(members, self.special_sounds)
+            apply(members, self.special_sounds, self.special_bark_sounds)
         self.refresh_special_members()
+
+    def _make_bark_ringtone_combo(self, current):
+        """Bark (phone) ringtone for one special member: follow bark_sound, silent, or a ringtone."""
+        combo = QComboBox()
+        combo.setFixedWidth(118)
+        combo.view().setMinimumWidth(200)
+        combo.setToolTip(tr("settings.special_bark_tip"))
+        combo.addItem(tr("settings.special_bark_default"), "default")
+        combo.addItem(tr("settings.special_bark_mute"), "mute")
+        for name in BARK_RINGTONES:
+            combo.addItem(f"Bark: {name}", name)
+        index = combo.findData(current)
+        if index < 0:                                  # a name typed elsewhere: keep it
+            combo.addItem(f"Bark: {current}", current)
+            index = combo.count() - 1
+        combo.setCurrentIndex(index)
+        style_combo_popup(combo, self.theme)
+        return combo
+
+    def set_special_member_bark_sound(self, token, value):
+        """Bark ringtone picked for one special member: in force and saved at once."""
+        if token not in self.special_members or not value:
+            return
+        self.special_bark_sounds = dict(self.special_bark_sounds, **{token: value})
+        self.config["special_member_bark_sounds"] = dict(self.special_bark_sounds)
+        apply = getattr(self.parent(), "set_special_member_bark_sounds", None)
+        if apply is not None:
+            apply(self.special_bark_sounds)
 
     def _special_sound_combos(self) -> list:
         return list(getattr(self, "special_sound_combos", {}).values())
@@ -1985,6 +2026,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                 self.watch_count_spin.value()),
             "special_members": list(self.special_members),
             "special_member_sounds": dict(self.special_sounds),
+            "special_member_bark_sounds": dict(self.special_bark_sounds),
             "opacity": self.opacity_slider.value() / 100.0
         }
 
@@ -5238,13 +5280,28 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def is_special(self, message: dict) -> bool:
         return is_special_member(message, self.config.get("special_members"))
 
-    def set_special_members(self, members, sounds=None):
+    def set_special_members(self, members, sounds=None, bark_sounds=None):
         """Settings added / removed somebody: in force for the next message, saved shortly after.
         Tones of removed members are dropped; members without one follow the global tone."""
         self.config["special_members"] = normalize_special_members(members)
         self.config["special_member_sounds"] = normalize_special_member_sounds(
             self.config.get("special_member_sounds") if sounds is None else sounds, self.config["special_members"])
+        self.config["special_member_bark_sounds"] = normalize_special_member_sounds(
+            self.config.get("special_member_bark_sounds") if bark_sounds is None else bark_sounds,
+            self.config["special_members"])
         self.save_config_soon()
+
+    def set_special_member_bark_sounds(self, sounds):
+        """One special member's Bark ringtone changed in Settings: in force at once, saved shortly after."""
+        self.config["special_member_bark_sounds"] = normalize_special_member_sounds(
+            sounds, self.config.get("special_members"))
+        self.save_config_soon()
+
+    def bark_sound_for(self, message: dict) -> str:
+        """Bark `sound`: a special member's own ringtone ("mute" -> silence), else the global one."""
+        choice = special_member_sound(message, self.config.get("special_members"),
+                                      self.config.get("special_member_bark_sounds"))
+        return bark_member_sound(self.config, choice)
 
     def set_special_member_sounds(self, sounds):
         """One special member's tone changed in Settings: in force at once, saved shortly after."""
@@ -5291,7 +5348,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 bark_log.info("Bark trigger: special member msg=%s", message_id or "-")
             return self.bark.push(*bark_alert(message, self.names, self.keyword_rules(),
                                               self.config.get("bark_title", ""), favorite and not special,
-                                              special=special))
+                                              special=special), sound=self.bark_sound_for(message))
         except Exception as e:
             bark_log.exception("Bark push crashed before sending (msg=%s)", message.get("id"))
             print(f"[DiscordChannelMonitor] Bark push skipped: {e}", file=sys.stderr)

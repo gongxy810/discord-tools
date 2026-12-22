@@ -24,6 +24,14 @@ TIMEOUT = 3.0                      # seconds; a slow push must never pile up
 ENV_KEY, ENV_SERVER = "BARK_DEVICE_KEY", "BARK_SERVER"
 DEFAULT_GROUP = "discord"
 DEFAULT_SOUND = "glass"
+# Ringtones bundled with the Bark iOS app (its Sounds folder). "silence" is its silent tone:
+# the notification still arrives and shows, it just makes no sound.
+RINGTONES = ("alarm", "anticipate", "bell", "birdsong", "bloom", "calypso", "chime", "choo", "descent",
+             "electronic", "fanfare", "glass", "gotosleep", "healthnotification", "horn", "ladder",
+             "mailsent", "minuet", "multiwayinvitation", "newmail", "newsflash", "noir", "paymentsuccess",
+             "shake", "sherwoodforest", "spell", "suspense", "telegraph", "tiptoes", "typewriters", "update")
+SILENT_SOUND = "silence"
+FOLLOW_GLOBAL, MUTE = "default", "mute"      # per-member values next to the ringtone names
 # Selectable app icons (glass.ICON_CHOICES) that are published in the public repository, so
 # Bark can download them. Icons not listed here only exist on this PC.
 ICON_LINK = "https://raw.githubusercontent.com/gongxy810/discord-tools/main/discord-channel-monitor/assets/icons/{}.png"
@@ -129,6 +137,17 @@ def sound_of(cfg: dict) -> str:
     return str(cfg.get("bark_sound") or "").strip() or DEFAULT_SOUND
 
 
+def member_sound(cfg: dict, choice=None) -> str:
+    """Bark `sound` for a per-member choice: "mute" -> the silent tone, a ringtone name as is,
+    "default" / empty / None -> the global bark_sound."""
+    choice = str(choice or "").strip()
+    if choice == MUTE:
+        return SILENT_SOUND
+    if choice and choice != FOLLOW_GLOBAL:
+        return choice
+    return sound_of(cfg)
+
+
 def icon_of(cfg: dict, avatar: str = "") -> str:
     """The custom `bark_icon`, else the speaker's `avatar`, else the public link of the app icon
     chosen in Settings. Only https:// URLs with a host count (local paths are never sent)."""
@@ -183,9 +202,10 @@ def compose(where: str, author: str, content: str, contract: str = "", status: s
     return _clip(title, TITLE_MAX), "\n".join(p for p in (head, text) if p) or "-"
 
 
-def build_payload(cfg: dict, title: str, body: str, link: str = "", avatar: str = "") -> dict:
-    """The push content without the device key (also what the Settings preview shows)."""
-    payload = {"title": title, "body": body, "level": level_of(cfg), "sound": sound_of(cfg),
+def build_payload(cfg: dict, title: str, body: str, link: str = "", avatar: str = "", sound=None) -> dict:
+    """The push content without the device key (also what the Settings preview shows).
+    `sound` overrides the global ringtone (a special member's own one)."""
+    payload = {"title": title, "body": body, "level": level_of(cfg), "sound": sound or sound_of(cfg),
                "group": str(cfg.get("bark_group") or "").strip() or DEFAULT_GROUP}
     for key, value in (("ttl", ttl_of(cfg)), ("icon", icon_of(cfg, avatar)), ("url", link)):
         if value:
@@ -193,13 +213,13 @@ def build_payload(cfg: dict, title: str, body: str, link: str = "", avatar: str 
     return payload
 
 
-def build_request(cfg: dict, title: str, body: str, link: str = "", avatar: str = "") -> tuple:
+def build_request(cfg: dict, title: str, body: str, link: str = "", avatar: str = "", sound=None) -> tuple:
     """(url, json_payload) for Bark's POST /push, or (None, None) without a usable key.
     The device key travels in the JSON body, so it never shows up in a URL."""
     server, key = resolve_target(cfg)
     if not key:
         return None, None
-    return f"{server}/push", dict(build_payload(cfg, title, body, link, avatar), device_key=key)
+    return f"{server}/push", dict(build_payload(cfg, title, body, link, avatar, sound), device_key=key)
 
 
 class BarkNotifier:
@@ -210,16 +230,17 @@ class BarkNotifier:
         self._session = session or requests.Session()     # keep-alive: no new TLS handshake per push
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="bark")
 
-    def push(self, title: str, body: str, link: str = "", avatar: str = ""):
+    def push(self, title: str, body: str, link: str = "", avatar: str = "", sound=None):
         cfg = self._get_config() or {}
         if not cfg.get("bark_enabled"):
             log_skip("bark disabled", detail=title)
             return None
-        url, payload = build_request(cfg, title, body, link, avatar)
+        url, payload = build_request(cfg, title, body, link, avatar, sound)
         if url is None:
             log.warning("Bark enabled but no valid device key; push skipped: %s", title)
             return None
-        log.info("Bark queued: title=%r body_len=%d icon=%s", title, len(body), bool(payload.get("icon")))
+        log.info("Bark queued: title=%r body_len=%d icon=%s sound=%s", title, len(body), bool(payload.get("icon")),
+                 payload.get("sound"))
         return self._pool.submit(self._send, url, payload, mask(payload["device_key"]))
 
     def _send(self, url, payload, masked) -> bool:
@@ -230,7 +251,8 @@ class BarkNotifier:
                 log.warning("Bark push failed (HTTP %s, key %s): %s | title=%r", response.status_code, masked,
                             snippet, payload.get("title"))
                 return False
-            log.info("Bark push sent (HTTP 200, key %s): %s | title=%r", masked, snippet, payload.get("title"))
+            log.info("Bark push sent (HTTP 200, key %s): %s | title=%r sound=%s", masked, snippet,
+                     payload.get("title"), payload.get("sound"))
             return True
         except Exception as e:                       # network down, timeout, DNS...
             log.warning("Bark push error (key %s): %s: %s | title=%r", masked, type(e).__name__, e,
