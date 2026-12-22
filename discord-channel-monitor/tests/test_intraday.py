@@ -194,6 +194,8 @@ class TestReconnectRecovery(IntradayCase):
         w._connected = True
         with patch.object(w, "notify_tray") as notify:
             w._connection_status(w._generation, "🟡 断开 (timeout)，10秒后重连 (1/5)")
+            notify.assert_not_called()                     # brief drops stay quiet...
+            w._tray_drop_timer().timeout.emit()            # ...a lasting one is announced
         notify.assert_called_once()
         self.assertTrue(w.connection_notice.isVisibleTo(w))
         self.assertEqual(w.connection_notice.text(), i18n.tr("status.disconnected_notice"))

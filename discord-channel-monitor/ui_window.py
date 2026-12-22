@@ -5573,7 +5573,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if dropped and self._connected and self._fav_watermark is None:
             # Remember where each Favorite channel stood: what arrives after this is "missed".
             self._fav_watermark = self.favorite_watermark()
-            self.notify_tray(tr("tray.disconnected_title"), tr("tray.disconnected_body"))
+            # Discord moves sessions every few hours and they come back within seconds: only a
+            # connection still down after a while is worth a Windows notification.
+            self._tray_drop_timer().start()
         if '已停止自动监听' in text:
             self._monitoring_halted = True
             self._stop_monitoring()
@@ -5582,6 +5584,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             return
         self.update_status(text)
         if '🟢' in text:
+            self._tray_drop_timer().stop()
             # Names for everything on screen (incl. cards loaded from history before connecting).
             self._request_visible_names()
             if self._history_guard['reason']:
@@ -5601,6 +5604,18 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._loading_history = True
             self._sync_id += 1
             self._history_cancel.set()
+
+    DROP_NOTICE_SECONDS = 20
+
+    def _tray_drop_timer(self) -> QTimer:
+        timer = getattr(self, "_drop_notice_timer", None)
+        if timer is None:
+            timer = self._drop_notice_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(self.DROP_NOTICE_SECONDS * 1000)
+            timer.timeout.connect(lambda: self.notify_tray(tr("tray.disconnected_title"),
+                                                           tr("tray.disconnected_body")))
+        return timer
 
     def _fetch_history(self, token, generation, sync_id, cancelled, history_guard=None):
         guard = self._history_guard if history_guard is None else history_guard
