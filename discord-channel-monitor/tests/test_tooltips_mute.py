@@ -1,6 +1,5 @@
 """Opaque themed tool tips everywhere + the header 一键静音 button."""
 import os
-import re
 import unittest
 from unittest.mock import patch
 

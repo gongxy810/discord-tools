@@ -6,7 +6,6 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import i18n
-import ui_window as ui
 
 try:
     from test_sound import WindowCase

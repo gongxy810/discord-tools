@@ -45,7 +45,7 @@ discord-tools/
 
 ## 1. discord-channel-monitor
 
-**Requirements**: Windows 11, Python 3.11+. Dependencies are in `requirements.txt` (PyQt6, websockets, python-socks, requests, exchange-calendars, tzdata; Pillow only for `tools/crop_icons.py`). This folder has its **own** `.venv`.
+**Requirements**: Windows 11, Python 3.11+. Dependencies are in `requirements.txt` (PyQt6, websockets, python-socks, requests, tzdata; Pillow only for `tools/crop_icons.py`). This folder has its **own** `.venv`.
 
 **Create the environment**
 

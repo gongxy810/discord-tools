@@ -185,14 +185,14 @@ class TestUnreadCount(unittest.TestCase):
         w.resize(500, 600)
         w.show()
         w.update_status("🔴 连接失败")                    # no account yet -> app identity
-        self.assertFalse(w.header_icon.shows_account)
+        self.assertFalse(w.header_icon.connected)
         self.assertEqual(w.title_lbl.full_text(), "Discord Monitor")
         self.assertFalse(w.status_dot.isHidden())
         w._gateway_event("READY", READY)
         self.app.processEvents()
         self.assertEqual(w.title_lbl.full_text(), "Discord Monitor")   # READY but not marked connected yet
         w.update_status("🟢 已连接，实时监控中")
-        self.assertTrue(w.header_icon.shows_account)
+        self.assertTrue(w.header_icon.connected)
         self.assertEqual(w.title_lbl.full_text(), "Junk Man")          # global_name preferred
         self.assertTrue(w.status_dot.isHidden())                        # badge drawn on the avatar
         self.assertIsNone(w.header_icon.avatar)
@@ -209,7 +209,7 @@ class TestUnreadCount(unittest.TestCase):
         self.app.processEvents()
         self.assertGreaterEqual(w.title_lbl.geometry().left(), w.header_icon.geometry().right())
         w.update_status("鉴权失败：Token 无效")                         # invalid token -> fallback
-        self.assertFalse(w.header_icon.shows_account)
+        self.assertFalse(w.header_icon.connected)
         self.assertEqual(w.title_lbl.full_text(), "Discord Monitor")
         self.assertFalse(w.status_dot.isHidden())
         self.assertEqual(w.status_text.text(), "Token无效")

@@ -19,7 +19,6 @@ import tempfile
 import time
 import urllib.request
 from datetime import datetime, timezone
-from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,52 +27,6 @@ from curate_export import redact  # noqa: E402
 from forum_export import safe_name  # noqa: E402
 
 UA = {"User-Agent": "Mozilla/5.0"}
-BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table", "ul", "ol"}
-
-
-class GeminiText(HTMLParser):
-    """Text of the user-query and message-content elements of a share page."""
-
-    def __init__(self):
-        super().__init__()
-        self.turns, self.stack, self.skip = [], [], 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("user-query-content", "message-content"):
-            self.stack.append(tag)
-            self.turns.append(["Prompt" if tag.startswith("user") else "Gemini", []])
-        if self.stack:
-            if tag in ("button", "mat-icon", "style", "script"):
-                self.skip += 1
-            elif tag in BLOCK:
-                head = {"li": "\n- ", "h1": "\n\n# ", "h2": "\n\n## ", "h3": "\n\n### ", "h4": "\n\n#### "}
-                self.turns[-1][1].append(head.get(tag, "\n"))
-            elif tag in ("td", "th"):
-                self.turns[-1][1].append(" | ")
-        math = dict(attrs).get("data-math")
-        if self.stack and math:
-            self.turns[-1][1].append(f" ${math}$ ")
-
-    def handle_endtag(self, tag):
-        if self.stack and tag == self.stack[-1]:
-            self.stack.pop()
-        elif self.skip and tag in ("button", "mat-icon", "style", "script"):
-            self.skip -= 1
-
-    def handle_data(self, data):
-        if self.stack and not self.skip:
-            self.turns[-1][1].append(data)
-
-
-def gemini_markdown(dom: str) -> str:
-    p = GeminiText()
-    p.feed(dom)
-    out = []
-    for who, chunks in p.turns:
-        text = re.sub(r"\n{3,}", "\n\n", "".join(chunks)).strip()
-        if text:
-            out.append(f"## {who}\n\n{text}")
-    return "\n\n".join(out)
 
 
 def fetch_doc(url: str) -> str:

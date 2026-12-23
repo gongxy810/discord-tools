@@ -10,7 +10,7 @@ from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtWidgets import QApplication
 
 import ui_window as ui
-from alert_parser import classify_message, embed_text, is_entry_message, message_text
+from alert_parser import classify_message, embed_text, message_text
 from discord_listener import with_embed_text
 from favorites import FavoritesModel
 from history_store import HistoryStore
@@ -63,13 +63,13 @@ class TestSignalClassification(unittest.TestCase):
             ("All out", "stop_out"),
             ("STC 715P @ 1.80", "stop_out"),
         ])
-        self.assertFalse(is_entry_message("Trimming half here"))
+        self.assertNotEqual(classify_message("Trimming half here"), "entry")
 
     def test_comment_embed_is_never_an_entry(self):
         for text in ("Watchujg calls off 5m 9ema", "Watching 10m for entry now", "SPX 7430c looks good"):
             m = embed_msg("COMMENT", text)
             self.assertEqual(classify_message(m), "comment", text)
-            self.assertFalse(is_entry_message(m))
+            self.assertNotEqual(classify_message(m), "entry")
 
     def test_entry_embed_is_an_entry(self):
         self.assertEqual(classify_message(embed_msg("ENTRY", "$SPX 7430c @ 2.4")), "entry")

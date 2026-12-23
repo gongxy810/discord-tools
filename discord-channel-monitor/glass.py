@@ -564,8 +564,8 @@ class EdgeTab(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        from win_glass import is_blurred, outer_radius
-        paint_glass(painter, rect, outer_radius(self, rect.width() / 2), self.theme, blurred=is_blurred(self),
+        from win_glass import is_blurred
+        paint_glass(painter, rect, rect.width() / 2, self.theme, blurred=is_blurred(self),
                     widget=self)
         w = rect.width()
         # app icon

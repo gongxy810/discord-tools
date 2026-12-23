@@ -8,7 +8,7 @@ Recognised updates
     $QQQ @0.92 from 0.70 | +31%      matched by channel + ticker + entry
     34%   /   256% 2 baggs           reply (referenced_message) to an entry message
 
-`is_entry_message` tells an opening/entry alert apart from gain updates, chatter and
+`classify_message` tells an opening/entry alert apart from gain updates, chatter and
 closing messages; favourite channels pin the latest entry until the next one arrives.
 `AlertBook` keeps parsed alerts and applies updates in place.
 """
@@ -74,10 +74,6 @@ def _price(text: str, lotto_cents: bool) -> float:
     return round(value, 4)
 
 
-def format_price(value: float) -> str:
-    return f"{value:.2f}"
-
-
 def format_gain(value: float | None) -> str:
     if value is None:
         return ""
@@ -96,22 +92,16 @@ class OptionAlert:
     expiry: str = ""
     action: str = ""
     gain: float | None = None
-    last_price: float | None = None
     note: str = ""
     author: str = ""
     guild_id: str = ""
     timestamp: str = ""
-    updated_at: str = ""
     update_ids: list = field(default_factory=list)
 
     @property
     def label(self) -> str:
         contract = f"{self.strike}{self.right}"
         return f"${self.ticker} {contract}" if self.ticker else contract
-
-    @property
-    def entry_text(self) -> str:
-        return f"@{format_price(self.entry)}"
 
     @property
     def gain_text(self) -> str:
@@ -206,13 +196,6 @@ def classify_message(message) -> str:
     return "entry" if _text_is_entry(text) else ""
 
 
-def is_entry_message(message) -> bool:
-    """True for an opening / entry alert (`Lotto 715P @ 50`, `BTO $QQQ 720p 10/19 @0.70`,
-    `$NVDA 140C @ 1.25`, `I'm taking IWM 266p`, `calls spx 7430 @ 2.4`, an `ENTRY` embed);
-    False for gain updates, trims, stop-outs, `COMMENT` embeds, chatter and bare images."""
-    return classify_message(message) == "entry"
-
-
 def _text_is_entry(text: str) -> bool:
     if not has_contract(text):
         return False
@@ -301,7 +284,6 @@ class AlertBook:
             return None, ""   # already applied (history replay / reconnect)
         content = message.get("content") or ""
         channel_id = str(message.get("channel_id") or "")
-        stamp = str(message.get("timestamp") or "")
 
         ref = message.get("referenced_message") or {}
         ref_id = str(ref.get("id") or (message.get("message_reference") or {}).get("message_id") or "")
@@ -316,7 +298,6 @@ class AlertBook:
             if target is not None and reply:
                 target.gain = reply["gain"]
                 target.note = reply["note"]
-                target.updated_at = stamp
                 target.update_ids.append(msg_id)
                 return target, "updated"
 
@@ -325,8 +306,6 @@ class AlertBook:
             target = self._find(channel_id, update["ticker"], update["entry"])
             if target is not None:
                 target.gain = update["gain"]
-                target.last_price = update["price"]
-                target.updated_at = stamp
                 target.update_ids.append(msg_id)
                 return target, "updated"
             return None, ""

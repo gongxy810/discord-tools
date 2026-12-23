@@ -18,7 +18,6 @@ DEFAULT_LANGUAGE = "zh"
 STRINGS = {
     "zh": {
         # header / main window
-        "app.title": "Discord Monitor",
         "tip.language": "界面语言",
         "tip.theme": "切换深色 / 浅色（右键：跟随系统）",
         "tip.sound_mute": "点击静音",
@@ -335,7 +334,6 @@ STRINGS = {
         "icon.d_frosted_ceramic": "磨砂陶瓷 Frosted Ceramic",
     },
     "en": {
-        "app.title": "Discord Monitor",
         "tip.language": "Interface language",
         "tip.theme": "Switch dark / light (right-click: follow system)",
         "tip.sound_mute": "Click to mute",
@@ -644,7 +642,6 @@ STRINGS = {
         "icon.d_frosted_ceramic": "Frosted Ceramic",
     },
     "fr": {
-        "app.title": "Discord Monitor",
         "tip.language": "Langue de l’interface",
         "tip.theme": "Sombre / clair (clic droit : suivre le système)",
         "tip.sound_mute": "Cliquer pour couper le son",

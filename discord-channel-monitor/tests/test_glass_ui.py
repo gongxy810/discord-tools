@@ -43,16 +43,12 @@ class TestNativeBlurFallback(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_offscreen_degrades_silently_and_keeps_painted_radius(self):
+    def test_offscreen_degrades_silently(self):
         import win_glass
         from PyQt6.QtWidgets import QWidget
         w = QWidget()
-        self.assertFalse(win_glass.apply(w, "dark"))
+        self.assertFalse(win_glass.apply(w))
         self.assertFalse(win_glass.is_blurred(w))
-        self.assertEqual(win_glass.outer_radius(w, 20.0), 20.0)
-        win_glass.set_moving(w, True)   # no-op, no error
-        w.setProperty(win_glass.PROPERTY, True)
-        self.assertEqual(win_glass.outer_radius(w, 20.0), 20.0)   # any radius: no native clip
 
 
 if __name__ == "__main__":

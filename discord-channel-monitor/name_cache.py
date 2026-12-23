@@ -75,9 +75,6 @@ class NameCache:
         # PNG works for animated ("a_") icons too (first frame).
         return f"https://cdn.discordapp.com/icons/{guild_id}/{icon}.png?size={size}"
 
-    def user_avatar_known(self, user_id) -> bool:
-        return str(user_id or "").strip() in self._data["user_avatars"]
-
     def user_avatar_url(self, user_id, size=64) -> str:
         """CDN avatar of a user ID ("" until the avatar hash is known)."""
         key = str(user_id or "").strip()
