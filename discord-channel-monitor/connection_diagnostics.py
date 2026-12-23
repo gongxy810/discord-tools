@@ -3,9 +3,9 @@ import json
 import os
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
 
-PATH = Path.home() / '.local/state/dennis-tape-monitor/diagnostics/connection.jsonl'
+from app_paths import DIAGNOSTICS_PATH as PATH
+
 _lock = threading.Lock()
 
 

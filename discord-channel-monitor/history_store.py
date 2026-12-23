@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import requests
 from discord_request_budget import request_slot
 from alert_parser import embed_text
-from market_timer import NY_TZ, recent_trading_days, history_window_start
+from trading_days import NY_TZ, recent_trading_days, history_window_start
 
 DISCORD_EPOCH = 1420070400000
 

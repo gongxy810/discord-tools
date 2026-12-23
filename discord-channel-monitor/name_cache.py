@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 
-NAMES_PATH = Path.home() / '.local/state/dennis-tape-monitor/names.json'
+from app_paths import NAMES_PATH
 FAILED_RETRY_SECONDS = 6 * 3600
 
 

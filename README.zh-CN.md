@@ -68,8 +68,8 @@ python -m venv .venv
 
 | 内容 | 位置 |
 | --- | --- |
-| 设置（含 token、Bark Key） | `~/.dennis_tape_monitor_config.json` |
-| 消息历史、头像 / 图片 / 名称缓存、自定义提示音、日志 | `~/.local/state/dennis-tape-monitor/` |
+| 设置（含 token、Bark Key） | `~/.discord_channel_monitor_config.json` |
+| 消息历史、头像 / 图片 / 名称缓存、自定义提示音、日志 | `~/.local/state/discord-channel-monitor/` |
 | token 缓存、请求预算 | `~/.local/state/discord-cli/` |
 
 首次启动后在窗口右上角「设置」填写 Token 与要监听的服务器 / 成员。Bark 也可用环境变量 `BARK_DEVICE_KEY` / `BARK_SERVER`。
@@ -173,7 +173,7 @@ python -m venv .venv
 - `*.key`、`*.pem`
 - `exported_*/`（导出的聊天记录与附件，含他人隐私）
 - `.venv/`、`__pycache__/`、`.pytest_cache/`、`*.log`、`*.lnk`
-- 用户目录里的 `~/.dennis_tape_monitor_config.json`、`~/.local/state/...`、`~/.config/discord-cli/`（本就在仓库之外）
+- 用户目录里的 `~/.discord_channel_monitor_config.json`、`~/.local/state/...`、`~/.config/discord-cli/`（本就在仓库之外）
 
 提交前自检：
 

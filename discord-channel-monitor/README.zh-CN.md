@@ -78,7 +78,7 @@
 - **导入本地声音**：设置 → **管理/导入本地声音**，可添加任意多条自定义提示音（支持 `.wav` `.mp3` `.m4a` `.ogg` `.flac`），可命名、试听、删除。
   - 较短的 `.wav` 直接复制导入。
   - 其他格式或较长音频可以截取：填写起点（如 `00:05`）和时长（默认 2.5 秒，范围 0.5–10 秒）。长 `.wav` 无需额外软件即可截取；其他格式需要本机安装 [ffmpeg](https://ffmpeg.org/) 并加入 PATH，未安装时会给出清晰提示，不会崩溃。
-  - 导入的声音保存在 `~/.local/state/dennis-tape-monitor/custom_sounds/`，自动出现在所有提示音下拉框里。
+  - 导入的声音保存在 `~/.local/state/discord-channel-monitor/custom_sounds/`，自动出现在所有提示音下拉框里。
 - **每一行独立提示音**：设置里每个 ⭐ 收藏频道行、每个「服务器 + 成员监控」行右侧都有一个小下拉框，可选 **静音**、**默认 (全局: …)** 或任意内置/导入的声音。
   - **默认 (全局: …)** 会直接标出当前跟随的全局音效，例如 `默认 (全局: 微信-默认)`；在上方切换全局音效后立即同步更新。它不是另一份重复的音效。
   - **静音**：该行的消息完全不响，也不会改播全局默认音效。
@@ -97,7 +97,7 @@
 - **休眠时段不影响 Bark**：桌面悬浮窗继续静音，手机仍会收到提醒；不想被打扰时可使用 iOS 专注 / 勿扰模式，或关闭 Bark 开关。
 - 点击手机通知可直接打开对应的 Discord 消息。
 - 标题直接说明触发来源：收藏频道为 `⭐ #频道 · 触发类型`，其他来源的信号或关键词为 `👤 发言人 · 触发类型 · #频道`。正文包含关键信息和消息原文（约 240 字），不显示链接；点击通知即可打开原消息。
-- 推送在后台线程发送，超时 3 秒，主界面和悬浮窗不会因此卡顿；失败只写入 `~/.local/state/dennis-tape-monitor/bark.log`（Key 已脱敏），不会弹窗打断盯盘。
+- 推送在后台线程发送，超时 3 秒，主界面和悬浮窗不会因此卡顿；失败只写入 `~/.local/state/discord-channel-monitor/bark.log`（Key 已脱敏），不会弹窗打断盯盘。
 - Key 只保存在本机配置文件里（设置界面中以密码形式隐藏），也可以用环境变量 `BARK_DEVICE_KEY` / `BARK_SERVER` 提供；`config.example.json` 里只有空占位。
 
 ### 6. 贴边小窗与已读管理
@@ -215,7 +215,7 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 3. 把 Key 粘贴到 **Bark Key**（`bark_device_key`）。**Bark 服务器** 保持默认 `https://api.day.app`，自建服务器才需要修改。
 4. 点击 **保存**。
 
-设置只保存在本机的 `~/.dennis_tape_monitor_config.json`：
+设置只保存在本机的 `~/.discord_channel_monitor_config.json`：
 
 ```json
 {
@@ -320,7 +320,7 @@ TP 1 is close, watch the level
 预览完全在本机绘制，使用虚构消息，不发送也不下载任何内容，因此头像以首字母代替，自定义图标以 ★ 代替。预览只显示铃声名称、不会播放，也无法判断铃声名或图标链接是否有效。
 
 ### 7. 排错
-- 推送失败会写入 `~/.local/state/dennis-tape-monitor/bark.log`（Windows 上 `~` 即 `%USERPROFILE%`），Key 已自动脱敏。首次失败后才会生成该文件。
+- 推送失败会写入 `~/.local/state/discord-channel-monitor/bark.log`（Windows 上 `~` 即 `%USERPROFILE%`），Key 已自动脱敏。首次失败后才会生成该文件。
 - `no valid device key`：Key 为空或含有无效字符，请重新复制。
 - `HTTP 400`：通常是 Key 错误或已失效，请与 Bark App 中的 Key 核对。
 - `ConnectionError` / `ConnectTimeout` / `ReadTimeout`：3 秒内连不上 Bark 服务器，请检查网络、代理或服务器地址。
@@ -333,7 +333,8 @@ TP 1 is close, watch the level
   - 怀疑泄露时，立即修改 Discord 密码，旧 Token 会随之失效。
 - 拿到 Token 后**可以直接关掉浏览器网页**，不影响监听；但**不要点「退出登录」**，否则 Token 会失效，需要重新获取。
 - **数据只保存在你自己的电脑上，不会上传到任何地方**：
-  - 配置文件：`~/.dennis_tape_monitor_config.json`
-  - 历史消息、头像和图片缓存、导入的声音：`~/.local/state/dennis-tape-monitor/`
+  - 配置文件：`~/.discord_channel_monitor_config.json`
+  - 历史消息、头像和图片缓存、导入的声音：`~/.local/state/discord-channel-monitor/`
+  - 旧名称的文件（`~/.dennis_tape_monitor_config.json`、`~/.local/state/dennis-tape-monitor/`）会在下次启动时自动搬到这里。
 - **唯一的例外是 Bark 推送，默认关闭**：开启后，每条推送的精简摘要、Discord 消息链接和发言人头像链接会发送到你填写的 Bark 服务器，再经由 Apple 推送服务送达手机。
 - 本工具只读取消息，不会替你发送任何内容。使用 User Token 属于自动化行为，请自行评估 Discord 服务条款带来的风险。

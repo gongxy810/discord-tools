@@ -53,10 +53,12 @@ if "--smoke-test" in sys.argv:
     for code, expected in (("en", "Settings"), ("fr", "Paramètres"), ("zh", "设置")):
         i18n.set_language(code)
         assert i18n.tr("tip.settings") == expected
+    import keyword_rules
+    import mentions
     import signal_tools
-    assert signal_tools.resolve_mentions("in <@&1461072290484584647>") == "in @role"
+    assert mentions.resolve_mentions("in <@&1461072290484584647>") == "in @role"
     assert signal_tools.extract_contract("BTO $QQQ 720p 10/19 @0.70") == "QQQ 720p"
-    assert signal_tools.KeywordRules().classify("gm all") == "noise"
+    assert keyword_rules.KeywordRules().classify("gm all") == "noise"
     import sound_notifier
     assert all(os.path.isfile(sound_notifier.builtin_path(c)) for c in sound_notifier.BUILTIN_SOUNDS)
     assert len(sound_notifier.BUILTIN_SOUNDS) == 8

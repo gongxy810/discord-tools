@@ -16,6 +16,7 @@ from PyQt6.QtCore import QSize, QTime, Qt, QPoint, QPointF, QRect, QRectF, pyqtS
 from PyQt6 import sip
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import (
+    QMessageBox,
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QScrollArea, QFrame, QPushButton, QLineEdit, QDialog,
     QFormLayout, QGraphicsDropShadowEffect, QStyle, QSlider, QCheckBox,
@@ -25,12 +26,14 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices, QActionGroup, QImageReader, QGuiApplication
 
+from app_paths import (BARK_LOG_PATH, CONFIG_PATH, HISTORY_DB_PATH, IMAGE_DIR as IMAGE_CACHE_DIR, NAMES_PATH,
+                       adopt_old_files)
 from discord_listener import DiscordGatewayClient, extract_self_user, get_default_discord_token
-from market_timer import recent_trading_days
+from trading_days import recent_trading_days
 from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
-from active_hours import DEFAULT_END, DEFAULT_START, parse_hhmm, schedule_text, status_key, toasts_allowed
+from active_hours import DEFAULT_END, DEFAULT_START, ET_PRESETS, parse_hhmm, schedule_text, status_key, toasts_allowed
 from member_watch import is_special_member, normalize_special_members, normalize_special_member_sounds, special_member_sound, watched_members, DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
-from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
+from name_cache import NameCache, discord_json_fetcher
 from avatar_cache import AvatarDownloader, avatar_url, speaker_avatar_url
 from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
                    UI_FONT_CSS, EdgeTab, GlassIconButton, StatusDot, accent_colors, accent_key, app_icon,
@@ -40,7 +43,7 @@ from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GRE
                    apply_tooltip_theme, paint_rim,
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
-from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
+from image_cache import ImageCache, image_items, other_attachments
 from smooth_scroll import ListContent, SmoothScrollArea
 from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
                             SoundImportError, SoundLibrary, parse_start)
@@ -49,9 +52,11 @@ from bark_preview import BarkPreview
 from bark_notifier import (DEFAULTS as BARK_DEFAULTS, DEFAULT_LEVEL as BARK_DEFAULT_LEVEL, LEVELS as BARK_LEVELS,
                            MAX_TTL as BARK_MAX_TTL, BarkNotifier, compose as bark_compose, migrate as migrate_bark,
                            setup_file_log as setup_bark_log, log_skip as bark_log_skip, log as bark_log, sound_of as bark_sound_of, member_sound as bark_member_sound, RINGTONES as BARK_RINGTONES, ttl_of as bark_ttl_of)
-from signal_tools import (KEYWORDS_VERSION, migrate_keywords, ROLE_MENTION_RE, DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, ET_PRESETS, KeywordRules,
-                          extract_contract, is_close_signal, is_trade_signal, message_link, strip_jump_links, web_message_link, close_label, strong_hits,
-                          resolve_mentions, rule_is_valid)
+from keyword_rules import (DEFAULT_NOISE_KEYWORDS, DEFAULT_STRONG_KEYWORDS, KEYWORDS_VERSION, KeywordRules, migrate_keywords,
+                           rule_is_valid, strong_hits)
+from mentions import ROLE_MENTION_RE, resolve_mentions
+from message_links import message_link, strip_jump_links, web_message_link
+from signal_tools import close_label, extract_contract, is_close_signal, is_trade_signal
 from sound_notifier import (BUILTIN_SOUNDS, DEFAULT_CHOICE as SOUND_DEFAULT_CHOICE, DEFAULTS as SOUND_DEFAULTS,
                             FAVORITE_DEFAULT_SOUND, FOLLOW_GLOBAL as SOUND_FOLLOW_GLOBAL,
                             MUTE as SOUND_MUTE, WATCH_DEFAULT_SOUND, SoundNotifier, sound_settings)
@@ -64,10 +69,6 @@ import win_glass
 import wallpaper
 from font_scale import scale_layout, sp
 
-CONFIG_PATH = os.path.expanduser("~/.dennis_tape_monitor_config.json")
-IMAGE_CACHE_DIR = IMAGE_DIR
-HISTORY_DB_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/history.sqlite3")
-BARK_LOG_PATH = os.path.expanduser("~/.local/state/dennis-tape-monitor/bark.log")
 NY_TZ = ZoneInfo("America/New_York")
 MIN_WINDOW_WIDTH = 440
 HEADER_BUTTON_SIZE = 21      # 12 round header buttons; compact so the avatar + name keep their room
@@ -5991,6 +5992,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.images.on_ready = None   # a late download must not emit into a destroyed bridge
         if ImageThumb.cache is self.images:
             ImageThumb.cache = None
+        if DiscordMessageCard.avatar_provider == self._avatar_pixmap:
+            DiscordMessageCard.avatar_provider = None
         for executor in (self._history_executor, self._names_executor, self.avatars, self.images):
             try:
                 if executor is self.avatars or executor is self.images:
@@ -6022,12 +6025,12 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             app.quit()
 
 
-IPC_SERVER_NAME = "dennis_tape_monitor_ipc"
+IPC_SERVER_NAME = "discord_channel_monitor_ipc"
+OLD_IPC_SERVER_NAME = "dennis_tape_monitor_ipc"     # a copy started before the rename
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("DiscordChannelMonitor")
-    setup_bark_log(BARK_LOG_PATH)
     app.setApplicationDisplayName("Discord Channel Monitor")
     if sys.platform == "win32":
         # Own taskbar identity, so Windows shows our icon instead of python's.
@@ -6042,14 +6045,22 @@ def main():
     app.setQuitOnLastWindowClosed(False)
 
     # 1. 单实例检查：尝试连接正在运行的实例
-    socket = QLocalSocket()
-    socket.connectToServer(IPC_SERVER_NAME)
-    if socket.waitForConnected(400):
-        socket.write(b"EXPAND\n")
-        socket.waitForBytesWritten(800)
-        socket.disconnectFromServer()
-        # 已有实例在运行，并已通知其展开，当前二次启动进程直接退出
-        sys.exit(0)
+    for name in (IPC_SERVER_NAME, OLD_IPC_SERVER_NAME):
+        socket = QLocalSocket()
+        socket.connectToServer(name)
+        if socket.waitForConnected(400):
+            socket.write(b"EXPAND\n")
+            socket.waitForBytesWritten(800)
+            socket.disconnectFromServer()
+            # 已有实例在运行，并已通知其展开，当前二次启动进程直接退出
+            sys.exit(0)
+
+    try:
+        adopt_old_files()              # before anything opens the settings, history or log
+    except OSError as exc:             # never start with empty settings instead
+        QMessageBox.critical(None, "Discord Monitor", tr("start.move_failed", error=exc))
+        sys.exit(1)
+    setup_bark_log(BARK_LOG_PATH)
 
     # 2. 主实例创建本地 IPC 服务
     server = QLocalServer()

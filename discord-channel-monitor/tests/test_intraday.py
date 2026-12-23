@@ -11,13 +11,16 @@ from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtWidgets import QApplication
 
 import i18n
-import signal_tools as st
+import keyword_rules
+import mentions
+import message_links
+import signal_tools
 from name_cache import NameCache
 
 try:
-    from test_signals_toast_settings import WindowCase
+    from window_case import WindowCase
 except ImportError:
-    from tests.test_signals_toast_settings import WindowCase
+    from tests.window_case import WindowCase
 import ui_window as ui
 
 FAV = "1200000000000000001"
@@ -44,50 +47,50 @@ class TestSignalTools(unittest.TestCase):
     def test_mentions_resolved_from_cache_and_degrade(self):
         names = self.names()
         text = f"Lotto 712C @ 28 <@&{ROLE}> <@123456> <@!123456> <#555555>"
-        self.assertEqual(st.resolve_mentions(text), "Lotto 712C @ 28 @role @user @user #channel")
+        self.assertEqual(mentions.resolve_mentions(text), "Lotto 712C @ 28 @role @user @user #channel")
         names.update_from_guild({"id": "888", "name": "G", "roles": [{"id": ROLE, "name": "Alerts"}],
                                  "channels": [{"id": "555555", "name": "trades"}]})
         names.learn_from_message({"author": {"id": "1"}, "mentions": [{"id": "123456", "username": "rowdy"}]})
-        self.assertEqual(st.resolve_mentions(text, names), "Lotto 712C @ 28 @Alerts @rowdy @rowdy #trades")
+        self.assertEqual(mentions.resolve_mentions(text, names), "Lotto 712C @ 28 @Alerts @rowdy @rowdy #trades")
         names.update_from_event("GUILD_ROLE_UPDATE", {"guild_id": "888", "role": {"id": ROLE, "name": "Signals"}})
-        self.assertIn("@Signals", st.resolve_mentions(text, names))
+        self.assertIn("@Signals", mentions.resolve_mentions(text, names))
 
     def test_inline_mentions_win_without_cache(self):
         msg = {"mentions": [{"id": "123456", "global_name": "Rowdy"}]}
-        self.assertEqual(st.resolve_mentions("hi <@123456>", None, msg), "hi @Rowdy")
+        self.assertEqual(mentions.resolve_mentions("hi <@123456>", None, msg), "hi @Rowdy")
 
     def test_contract_extraction(self):
         cases = {"SPX 7070p": "SPX 7070p", "$QQQ 645C @ 1.20": "QQQ 645c", "IWM C 266": "IWM 266c",
                  "BTO $QQQ 720p 10/19 @0.70": "QQQ 720p", "Lotto size 712C @ 28": "712c",
                  "good morning": "", "SPY 600 calls": ""}
         for text, expected in cases.items():
-            self.assertEqual(st.extract_contract(text), expected, text)
+            self.assertEqual(signal_tools.extract_contract(text), expected, text)
 
     def test_message_link(self):
-        self.assertEqual(st.message_link({"id": "3", "channel_id": "2", "guild_id": "1"}),
+        self.assertEqual(message_links.message_link({"id": "3", "channel_id": "2", "guild_id": "1"}),
                          "discord://-/channels/1/2/3")
-        self.assertEqual(st.message_link({"id": "3", "channel_id": "2"}), "discord://-/channels/@me/2/3")
-        self.assertEqual(st.message_link({"channel_id": "2"}), "")
+        self.assertEqual(message_links.message_link({"id": "3", "channel_id": "2"}), "discord://-/channels/@me/2/3")
+        self.assertEqual(message_links.message_link({"channel_id": "2"}), "")
 
     def test_keyword_rules(self):
-        rules = st.KeywordRules()
+        rules = keyword_rules.KeywordRules()
         self.assertEqual(rules.classify("BTO QQQ 645c"), "strong")
         self.assertEqual(rules.classify("ALL OUT here"), "strong")
         self.assertEqual(rules.classify("gm traders"), "noise")
         self.assertEqual(rules.classify("recap: ENTRY was great"), "noise")      # noise wins
         self.assertEqual(rules.classify("gmail is down"), "")                     # whole words only
         self.assertEqual(rules.classify("nothing to see"), "")
-        broken = st.KeywordRules(strong="ENTRY|(oops", noise="")
+        broken = keyword_rules.KeywordRules(strong="ENTRY|(oops", noise="")
         self.assertEqual(broken.classify("ENTRY now"), "strong")                  # invalid regex -> literal words
-        self.assertFalse(st.rule_is_valid("(oops"))
-        self.assertEqual(st.KeywordRules(strong="", noise="").classify("ENTRY"), "")
+        self.assertFalse(keyword_rules.rule_is_valid("(oops"))
+        self.assertEqual(keyword_rules.KeywordRules(strong="", noise="").classify("ENTRY"), "")
 
     def test_close_and_trade_signals(self):
-        self.assertTrue(st.is_close_signal("Stopped out at b/e"))
-        self.assertTrue(st.is_close_signal("ALL OUT"))
-        self.assertFalse(st.is_close_signal("Current entry SPX 7070p @ 3"))
-        self.assertTrue(st.is_trade_signal("BTO $QQQ 720p 10/19 @0.70"))
-        self.assertFalse(st.is_trade_signal("good morning"))
+        self.assertTrue(signal_tools.is_close_signal("Stopped out at b/e"))
+        self.assertTrue(signal_tools.is_close_signal("ALL OUT"))
+        self.assertFalse(signal_tools.is_close_signal("Current entry SPX 7070p @ 3"))
+        self.assertTrue(signal_tools.is_trade_signal("BTO $QQQ 720p 10/19 @0.70"))
+        self.assertFalse(signal_tools.is_trade_signal("good morning"))
 
 
 # ------------------------------------------------------------------ window
@@ -131,7 +134,7 @@ class TestCardActions(IntradayCase):
         w.handle_incoming_signal(member_msg(2, "QQQ 645c <@424242>"))
         toast = w._active_toast
         self.assertEqual(toast.parsed["content"], "QQQ 645c @user")
-        self.assertEqual(st.message_link(toast.parsed), "discord://-/channels/777/555/902")
+        self.assertEqual(message_links.message_link(toast.parsed), "discord://-/channels/777/555/902")
         texts = [a.text() for a in ui.message_menu(toast, toast.parsed, toast.parsed["content"]).actions()]
         self.assertIn("复制合约 QQQ 645c", texts)
 

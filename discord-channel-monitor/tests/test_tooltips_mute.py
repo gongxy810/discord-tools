@@ -172,13 +172,13 @@ class TestWindowTooltipsAndMute(WindowCase):
     def test_title_and_name_keep_their_room_with_eleven_buttons(self):
         w = self.make_window()
         w._connected = True
-        w._self_user_ready({"id": "1", "username": "trader", "global_name": "Dennis Tape"})
+        w._self_user_ready({"id": "1", "username": "trader", "global_name": "Jordan Tape"})
         w.update_header_identity()
         w.resize(ui.MIN_WINDOW_WIDTH, ui.MIN_WINDOW_HEIGHT)
         w.show()
         self.app.processEvents()
         self.assertEqual(len(w.header_buttons), 12)
-        self.assertEqual(w.title_lbl.elided_text(), "Dennis Tape")
+        self.assertEqual(w.title_lbl.elided_text(), "Jordan Tape")
         self.assertGreaterEqual(w.header_buttons[0].geometry().left(), w.title_lbl.geometry().right())
 
 

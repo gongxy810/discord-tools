@@ -3,9 +3,9 @@ ordinary member pop-ups hide after 180 s by default. Offline: no network, no sou
 import unittest
 
 try:
-    from test_signals_toast_settings import WindowCase
+    from window_case import WindowCase
 except ImportError:
-    from tests.test_signals_toast_settings import WindowCase
+    from tests.window_case import WindowCase
 import ui_window as ui
 
 FAV = "1100000000000000900"

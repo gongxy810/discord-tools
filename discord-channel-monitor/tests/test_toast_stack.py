@@ -6,9 +6,9 @@ from unittest.mock import patch
 from PyQt6.QtCore import QRect
 
 try:
-    from test_signals_toast_settings import WindowCase
+    from window_case import WindowCase
 except ImportError:
-    from tests.test_signals_toast_settings import WindowCase
+    from tests.window_case import WindowCase
 import ui_window as ui
 import win_glass
 

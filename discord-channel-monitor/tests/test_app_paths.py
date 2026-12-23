@@ -1,0 +1,71 @@
+"""Data and settings move from the old "Dennis" names to the new ones, losing nothing."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import app_paths
+
+
+class TestAdoptOldFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.old, self.new = self.root / "old", self.root / "new"
+
+    def fill(self, folder, *names, text="old"):
+        (folder / "images").mkdir(parents=True)
+        for name in names:
+            (folder / name).write_text(text)
+
+    def adopt(self):
+        app_paths.adopt_old_files(self.old, self.new, self.root / "old.json", self.root / "new.json")
+
+    def names(self, folder):
+        return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+    def test_everything_moves_once(self):
+        self.adopt()                                       # a new user: nothing to do
+        self.assertEqual(self.names(self.root), [])
+        self.fill(self.old, "history.sqlite3", "history.sqlite3-wal", "names.json")
+        (self.root / "old.json").write_text("settings")
+        self.adopt()
+        self.adopt()
+        self.assertEqual(self.names(self.root), ["new", "new.json"])
+        self.assertEqual(self.names(self.new), ["history.sqlite3", "history.sqlite3-wal", "images", "names.json"])
+        self.assertEqual((self.root / "new.json").read_text(), "settings")
+
+    def test_joins_a_folder_that_only_has_a_log(self):
+        self.fill(self.old, "history.sqlite3", "history.sqlite3-wal")
+        self.new.mkdir()
+        (self.new / "bark.log").write_text("new")
+        self.adopt()
+        self.assertEqual(self.names(self.new), ["bark.log", "history.sqlite3", "history.sqlite3-wal", "images"])
+        self.assertFalse(self.old.exists())
+
+    def test_never_overwrites_or_mixes_databases(self):
+        self.fill(self.old, "history.sqlite3", "history.sqlite3-wal", "names.json")
+        self.fill(self.new, "history.sqlite3", text="new")
+        for name in ("old.json", "new.json"):
+            (self.root / name).write_text(name)
+        self.adopt()
+        self.assertEqual((self.new / "history.sqlite3").read_text(), "new")
+        self.assertEqual(self.names(self.new), ["history.sqlite3", "images", "names.json"])
+        self.assertEqual(self.names(self.old), ["history.sqlite3", "history.sqlite3-wal", "images"])
+        self.assertEqual((self.root / "new.json").read_text(), "new.json")
+        self.assertTrue((self.root / "old.json").exists())
+
+    @unittest.skipUnless(app_paths.os.name == "nt", "Windows locks open files")
+    def test_a_file_in_use_moves_nothing(self):
+        self.fill(self.old, "history.sqlite3")
+        (self.root / "old.json").write_text("settings")
+        with open(self.old / "history.sqlite3"):
+            with self.assertRaises(OSError):
+                self.adopt()
+        self.assertEqual(self.names(self.root), ["old", "old.json"])
+        self.adopt()
+        self.assertEqual(self.names(self.root), ["new", "new.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()

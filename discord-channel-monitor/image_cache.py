@@ -16,9 +16,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import http_pool
+from app_paths import IMAGE_DIR
 from i18n import tr
 
-IMAGE_DIR = Path.home() / ".local/state/dennis-tape-monitor/images"
 MAX_FILES = 300
 MAX_BYTES = 200 * 1024 * 1024
 MAX_IMAGE_BYTES = 25 * 1024 * 1024

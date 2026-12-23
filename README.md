@@ -68,8 +68,8 @@ Desktop shortcut `Discord Monitor.lnk` (the repo ignores `*.lnk`): Target `...\d
 
 | What | Where |
 | --- | --- |
-| Settings (incl. token, Bark key) | `~/.dennis_tape_monitor_config.json` |
-| Message history, avatar / image / name caches, custom sounds, logs | `~/.local/state/dennis-tape-monitor/` |
+| Settings (incl. token, Bark key) | `~/.discord_channel_monitor_config.json` |
+| Message history, avatar / image / name caches, custom sounds, logs | `~/.local/state/discord-channel-monitor/` |
 | Token cache, request budget | `~/.local/state/discord-cli/` |
 
 After the first launch, open Settings (top right) and enter your token and the servers / members to watch. Bark can also be set via the env vars `BARK_DEVICE_KEY` / `BARK_SERVER`.
@@ -173,7 +173,7 @@ The following are **local sensitive state**. They are ignored by `.gitignore` an
 - `*.key`, `*.pem`
 - `exported_*/` (exported chats and attachments, containing other people's data)
 - `.venv/`, `__pycache__/`, `.pytest_cache/`, `*.log`, `*.lnk`
-- `~/.dennis_tape_monitor_config.json`, `~/.local/state/...`, `~/.config/discord-cli/` in your user profile (outside the repo anyway)
+- `~/.discord_channel_monitor_config.json`, `~/.local/state/...`, `~/.config/discord-cli/` in your user profile (outside the repo anyway)
 
 Pre-commit self-check:
 

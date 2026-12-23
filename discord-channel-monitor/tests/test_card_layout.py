@@ -5,9 +5,9 @@ import unittest
 from PyQt6.QtGui import QFont
 
 try:
-    from test_signals_toast_settings import WindowCase
+    from window_case import WindowCase
 except ImportError:
-    from tests.test_signals_toast_settings import WindowCase
+    from tests.window_case import WindowCase
 import ui_window as ui
 import i18n
 
@@ -89,6 +89,28 @@ class TestCardLayout(WindowCase):
         self.assertEqual(self.cards()[0].where_label.full_text(), "Alpha · #trades")
         self.settle()
         self.assert_cards_complete(self.cards())
+
+
+class TestSingleLineCardHeader(WindowCase):
+    def test_name_server_channel_and_time_on_one_line(self):
+        w = self.make_window()
+        w.handle_incoming_signal({"id": "1", "channel_id": "555", "guild_id": "777",
+                                  "timestamp": "2026-12-10T15:00:00+00:00",
+                                  "author": {"id": "5", "username": "junk_man"}, "content": "hello"})
+        w.resize(420, 640)
+        w.show()
+        self.app.processEvents()
+        card = w.signals_container.findChildren(ui.DiscordMessageCard)[0]
+        a, where = card.author_label, card.where_label
+        time_label = [l for l in card.findChildren(ui.QLabel) if l.text().endswith(" ET")][0]
+        # same row, left-to-right: name | server · #channel | time
+        self.assertEqual(a.geometry().center().y() // 4, where.geometry().center().y() // 4)
+        self.assertLess(a.geometry().right(), where.geometry().left())
+        self.assertLessEqual(where.geometry().right(), time_label.geometry().left())
+        self.assertEqual(a.elided_text(), "junk_man")
+        self.assertIn("#555", where.full_text())
+        self.assertEqual(time_label.text(), "10:00:00 ET")
+        self.assertIn("12-10 10:00:00", time_label.toolTip())
 
 
 if __name__ == "__main__":

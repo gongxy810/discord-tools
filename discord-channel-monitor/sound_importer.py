@@ -1,6 +1,6 @@
 """Local custom alert-sound library (导入本地声音).
 
-Sounds live in ~/.local/state/dennis-tape-monitor/custom_sounds/ as <id>.wav plus an index
+Sounds live in custom_sounds/ (see app_paths.py) as <id>.wav plus an index
 file sounds.json ([{id, name, file}]). Every imported sound is a short .wav so both playback
 backends (QSoundEffect / winsound) can play it.
 
@@ -23,7 +23,8 @@ import uuid
 import wave
 from pathlib import Path
 
-CUSTOM_DIR = Path.home() / ".local/state/dennis-tape-monitor/custom_sounds"
+from app_paths import CUSTOM_SOUND_DIR as CUSTOM_DIR
+
 INDEX_NAME = "sounds.json"
 EXTENSIONS = (".wav", ".mp3", ".m4a", ".ogg", ".flac")
 DEFAULT_DURATION = 2.5

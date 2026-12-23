@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from signal_tools import strip_jump_links
+from message_links import strip_jump_links
 
 DEFAULT_SERVER = "https://api.day.app"
 LEVELS = ("timeSensitive", "active", "critical", "passive")

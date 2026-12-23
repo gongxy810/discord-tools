@@ -10,7 +10,7 @@ env/
 ENV/
 .venv/
 
-# Local config & secrets (real Discord token lives in ~/.dennis_tape_monitor_config.json)
+# Local config & secrets (real Discord token lives in ~/.discord_channel_monitor_config.json)
 *config.json
 !config.example.json
 .env

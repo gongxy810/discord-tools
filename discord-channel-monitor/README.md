@@ -79,7 +79,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - **Your own sounds**: Settings → **Manage / import sounds** adds as many local sounds as you like (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.flac`), each with a name, preview and delete.
   - A short `.wav` is copied as-is.
   - Other formats or long audio are cut: enter a start time (e.g. `00:05`) and a length (default 2.5 s, 0.5–10 s). Long `.wav` files are cut without extra software; other formats need [ffmpeg](https://ffmpeg.org/) on your PATH. Without it you get a clear message, never a crash.
-  - Imported sounds are stored in `~/.local/state/dennis-tape-monitor/custom_sounds/` and appear in every tone drop-down.
+  - Imported sounds are stored in `~/.local/state/discord-channel-monitor/custom_sounds/` and appear in every tone drop-down.
 - **One tone per row**: every ⭐ Favorite channel row and every server + member row in Settings has a small tone drop-down with **Mute**, **Default (global: …)** and every built-in or imported sound.
   - **Default (global: …)** names the global tone it follows, e.g. `Default (global: Chat - Classic)`, and updates as soon as you change the global tone. It is not a separate copy of that tone.
   - **Mute** plays nothing for that row, not even the global tone.
@@ -98,7 +98,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - **Quiet hours do not mute Bark**: desktop pop-ups stay hidden, but alerts still reach your phone. Use iOS Focus / Do Not Disturb or the Bark switch to silence them.
 - Tapping the notification opens the message in Discord.
 - The title tells you what set it off: `⭐ #channel · trigger` for a Favorite channel, `👤 author · trigger · #channel` for a signal or keyword elsewhere. The body has the key details, and the message text (about 240 characters). The message link is not shown; tapping the notification opens it.
-- Sending runs on background threads with a 3-second timeout, so the window and pop-ups never wait for it. A failed push is only written to `~/.local/state/dennis-tape-monitor/bark.log` (key masked); no error dialog interrupts you.
+- Sending runs on background threads with a 3-second timeout, so the window and pop-ups never wait for it. A failed push is only written to `~/.local/state/discord-channel-monitor/bark.log` (key masked); no error dialog interrupts you.
 - The key is stored only in your local config (the settings field is masked), or set it with the environment variables `BARK_DEVICE_KEY` / `BARK_SERVER`. `config.example.json` holds empty placeholders only.
 
 ### 6. Edge tab & read status
@@ -216,7 +216,7 @@ Get alerts on your iPhone through the free [Bark](https://github.com/Finb/Bark) 
 3. Paste your key into **Bark key** (`bark_device_key`). Leave **Bark server** at `https://api.day.app` unless you host your own.
 4. Click **Save**.
 
-Settings are stored only in `~/.dennis_tape_monitor_config.json` on your PC:
+Settings are stored only in `~/.discord_channel_monitor_config.json` on your PC:
 
 ```json
 {
@@ -321,7 +321,7 @@ Your phone downloads the picture from `cdn.discordapp.com` (avatars) or `raw.git
 The preview is drawn on your PC with made-up messages. It sends and downloads nothing, so avatars appear as an initial and a custom icon as a ★. It shows the sound's name but doesn't play it, and can't tell whether the name or the icon link actually works.
 
 ### 7. Troubleshooting
-- Failed pushes are written to `~/.local/state/dennis-tape-monitor/bark.log` (on Windows, `~` is `%USERPROFILE%`). The key is masked automatically. The file only appears after the first failure.
+- Failed pushes are written to `~/.local/state/discord-channel-monitor/bark.log` (on Windows, `~` is `%USERPROFILE%`). The key is masked automatically. The file only appears after the first failure.
 - `no valid device key`: the key is empty or contains invalid characters. Copy it again.
 - `HTTP 400`: usually a wrong or expired key. Compare it with the one in the Bark app.
 - `ConnectionError` / `ConnectTimeout` / `ReadTimeout`: the PC couldn't reach the Bark server within 3 seconds. Check the network, proxy or server address.
@@ -334,7 +334,8 @@ The preview is drawn on your PC with made-up messages. It sends and downloads no
   - If you think it leaked, change your Discord password right away; the old token stops working.
 - After copying the token you **can close the browser tab**; monitoring keeps running. But **do not click "Log Out"**: that invalidates the token and you would need a new one.
 - **Your data stays on your computer and is never uploaded**:
-  - Config file: `~/.dennis_tape_monitor_config.json`
-  - Message history, avatar and image caches, imported sounds: `~/.local/state/dennis-tape-monitor/`
+  - Config file: `~/.discord_channel_monitor_config.json`
+  - Message history, avatar and image caches, imported sounds: `~/.local/state/discord-channel-monitor/`
+  - Files under the older names (`~/.dennis_tape_monitor_config.json`, `~/.local/state/dennis-tape-monitor/`) are moved here automatically at the next start.
 - **Bark push is the one exception and is off by default.** When you turn it on, the short summary of each pushed alert, its Discord message link and the speaker's avatar link go to the Bark server you choose, and from there to Apple's push service.
 - The tool only reads messages; it never sends anything for you. Using a user token is automation; judge the risk under Discord's Terms of Service yourself.

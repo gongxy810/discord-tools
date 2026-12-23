@@ -198,7 +198,7 @@ class TestSoundLibrary(unittest.TestCase):
         self.assertTrue(lib.delete(b["id"]))
 
     def test_default_folder_is_local_state(self):
-        self.assertEqual(si.CUSTOM_DIR, Path.home() / ".local/state/dennis-tape-monitor/custom_sounds")
+        self.assertEqual(si.CUSTOM_DIR, Path.home() / ".local/state/discord-channel-monitor/custom_sounds")
 
 
 # ------------------------------------------------------------------ per-row resolution

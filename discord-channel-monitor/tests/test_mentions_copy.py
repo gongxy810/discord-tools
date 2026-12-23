@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import QApplication
 
 import ui_window as ui
 from name_cache import NameCache
-from signal_tools import resolve_mentions
+from mentions import resolve_mentions
 
 APP = QApplication.instance() or QApplication([])
 
@@ -18,7 +18,7 @@ APP = QApplication.instance() or QApplication([])
 def msg(content, **extra):
     m = {"id": "900000000000000001", "channel_id": "111111111111111111", "guild_id": "222222222222222222",
          "content": content, "timestamp": "2026-12-11T14:30:00+00:00",
-         "author": {"id": "333333333333333333", "username": "dennis"}}
+         "author": {"id": "333333333333333333", "username": "jordan"}}
     m.update(extra)
     return m
 
@@ -48,10 +48,10 @@ class TestNameCacheRoles(unittest.TestCase):
     def test_resolve_hit_and_miss(self):
         self.cache.set_roles("222222222222222222", [{"id": "444444444444444444", "name": "Alerts"}])
         text = "<@&444444444444444444> <@&777777777777777777> <@333333333333333333> <#111111111111111111>"
-        out = resolve_mentions(text, self.cache, {"mentions": [{"id": "333333333333333333", "username": "dennis"}]})
+        out = resolve_mentions(text, self.cache, {"mentions": [{"id": "333333333333333333", "username": "jordan"}]})
         self.assertIn("@Alerts", out)
         self.assertNotIn("<@&444444444444444444>", out)
-        self.assertIn("@dennis", out)
+        self.assertIn("@jordan", out)
         self.assertNotIn("<@333333333333333333>", out)
 
 

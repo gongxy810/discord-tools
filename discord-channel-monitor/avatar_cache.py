@@ -8,8 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import http_pool
+from app_paths import AVATAR_DIR
 
-AVATAR_DIR = Path.home() / '.local/state/dennis-tape-monitor/avatars'
 FAILED_RETRY_SECONDS = 60
 
 
