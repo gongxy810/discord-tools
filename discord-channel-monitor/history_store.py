@@ -38,6 +38,7 @@ class HistoryStore:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._held = None
         with self.connect() as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS messages (
@@ -48,6 +49,28 @@ class HistoryStore:
                 CREATE TABLE IF NOT EXISTS imports (path TEXT PRIMARY KEY);
             ''')
 
+    def hold_open(self):
+        """For the running app: write-ahead log plus one idle connection until close(). A live
+        message is then saved without waiting for the disk (8-90 ms on the UI thread before).
+        A power cut can lose the last messages, never damage the file; the saved cursor is lost
+        with them, so they are fetched again."""
+        if self._held is None:
+            db = sqlite3.connect(self.path, timeout=15)
+            try:
+                wal = db.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
+                db.execute('SELECT COUNT(*) FROM progress').fetchone()    # really opens the log
+            except sqlite3.Error:                    # busy right now: keep the safe default
+                wal = False
+            if wal:
+                self._held = db
+            else:
+                db.close()
+
+    def close(self):
+        held, self._held = self._held, None
+        if held is not None:
+            held.close()
+
     def connect(self):
         # Callers use a short-lived connection per operation, including workers.
         from contextlib import contextmanager
@@ -56,6 +79,8 @@ class HistoryStore:
         def connection():
             db = sqlite3.connect(self.path, timeout=15)
             try:
+                if self._held is not None:
+                    db.execute('PRAGMA synchronous=NORMAL')
                 with db:
                     yield db
             finally:
