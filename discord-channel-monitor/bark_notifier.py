@@ -24,13 +24,14 @@ TIMEOUT = 3.0                      # seconds; a slow push must never pile up
 ENV_KEY, ENV_SERVER = "BARK_DEVICE_KEY", "BARK_SERVER"
 DEFAULT_GROUP = "discord"
 DEFAULT_SOUND = "glass"
-# Ringtones bundled with the Bark iOS app (its Sounds folder). "silence" is its silent tone:
-# the notification still arrives and shows, it just makes no sound.
+# Ringtones bundled with the Bark iOS app (its Sounds folder). "silence" is its silent tone;
+# iOS may play the system default sound instead of it, so build_payload() also lowers the level.
 RINGTONES = ("alarm", "anticipate", "bell", "birdsong", "bloom", "calypso", "chime", "choo", "descent",
              "electronic", "fanfare", "glass", "gotosleep", "healthnotification", "horn", "ladder",
              "mailsent", "minuet", "multiwayinvitation", "newmail", "newsflash", "noir", "paymentsuccess",
              "shake", "sherwoodforest", "spell", "suspense", "telegraph", "tiptoes", "typewriters", "update")
 SILENT_SOUND = "silence"
+SILENT_LEVEL = "passive"         # iOS itself plays no sound: only listed in Notification Center
 FOLLOW_GLOBAL, MUTE = "default", "mute"      # per-member values next to the ringtone names
 # Selectable app icons (glass.ICON_CHOICES) that are published in the public repository, so
 # Bark can download them. Icons not listed here only exist on this PC.
@@ -204,8 +205,11 @@ def compose(where: str, author: str, content: str, contract: str = "", status: s
 
 def build_payload(cfg: dict, title: str, body: str, link: str = "", avatar: str = "", sound=None) -> dict:
     """The push content without the device key (also what the Settings preview shows).
-    `sound` overrides the global ringtone (a special member's own one)."""
-    payload = {"title": title, "body": body, "level": level_of(cfg), "sound": sound or sound_of(cfg),
+    `sound` overrides the global ringtone (a special member's own one). The silent tone always
+    goes out as "passive", whatever `bark_level` says: the tone alone does not keep iOS quiet."""
+    sound = sound or sound_of(cfg)
+    level = SILENT_LEVEL if sound == SILENT_SOUND else level_of(cfg)
+    payload = {"title": title, "body": body, "level": level, "sound": sound,
                "group": str(cfg.get("bark_group") or "").strip() or DEFAULT_GROUP}
     for key, value in (("ttl", ttl_of(cfg)), ("icon", icon_of(cfg, avatar)), ("url", link)):
         if value:

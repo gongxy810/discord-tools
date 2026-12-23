@@ -30,8 +30,17 @@ class TestPayload(unittest.TestCase):
 
     def test_payload_sound_override(self):
         _url, payload = bn.build_request(self.CFG, "t", "b", "https://x", sound="silence")
-        self.assertEqual((payload["sound"], payload["url"], payload["level"]), ("silence", "https://x", bn.level_of(self.CFG)))
+        self.assertEqual((payload["sound"], payload["url"], payload["level"]), ("silence", "https://x", "passive"))
         self.assertEqual(bn.build_request(self.CFG, "t", "b")[1]["sound"], "bell")
+
+    def test_silent_tone_is_always_passive(self):
+        """The silent ringtone alone let iOS play its default sound; "passive" makes none."""
+        for level in bn.LEVELS:
+            cfg = dict(self.CFG, bark_level=level)
+            self.assertEqual(bn.build_payload(cfg, "t", "b", sound=bn.member_sound(cfg, "mute"))["level"], "passive")
+            self.assertEqual(bn.build_payload(cfg, "t", "b", sound="glass")["level"], level)
+            self.assertEqual(bn.build_payload(cfg, "t", "b")["level"], level)
+        self.assertEqual(bn.build_payload(dict(self.CFG, bark_sound="silence"), "t", "b")["level"], "passive")
 
     def test_push_sends_and_logs_the_sound(self):
         session = mock.Mock()

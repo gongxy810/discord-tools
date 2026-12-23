@@ -305,7 +305,7 @@ TP 1 is close, watch the level
 - **分组**（默认 `discord`）不会显示在标题里，它用于在通知中心把通知叠在一起，并在 Bark App 的历史消息中分类。在 **Bark 分组** 中修改。
 - App 名称「Bark」本身无法修改。
 
-**提示音（`bark_sound`）**：默认 `glass`。想更换时，在 Bark App 的「铃声」列表中试听内置提示音，把准确名称填入 **Bark 铃声**，不带 `.caf`。例如 `alarm`、`bell`、`chime`、`minuet`、`horn`、`silence`。留空则恢复为 `glass`。
+**提示音（`bark_sound`）**：默认 `glass`。想更换时，在 Bark App 的「铃声」列表中试听内置提示音，把准确名称填入 **Bark 铃声**，不带 `.caf`。例如 `alarm`、`bell`、`chime`、`minuet`、`horn`、`silence`。留空则恢复为 `glass`。填 `silence`，或把某位特别成员设为 **Bark: 静音**，都会固定以 `passive` 级别发送：消息只进通知中心，不响铃、不亮屏。
 
 ### 6. 在设置中预览效果
 
