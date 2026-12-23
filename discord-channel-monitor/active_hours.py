@@ -58,3 +58,12 @@ def schedule_text(config: dict, now=None) -> str:
     end = parse_hhmm(config.get("active_end"), DEFAULT_END).strftime("%H:%M")
     phase = tr("schedule.active") if is_active(config, now) else tr("schedule.quiet")
     return f"{phase} {start}–{end} ET | {clock}"
+
+
+# Session presets offered in Settings:
+# (key, start, end); "all_day" switches the active-hours schedule off (= listen all day).
+ET_PRESETS = (
+    ("all_day", None, None),
+    ("regular", "09:25", "16:05"),
+    ("extended", "08:00", "17:00"),
+)

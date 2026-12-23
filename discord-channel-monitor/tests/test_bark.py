@@ -12,9 +12,9 @@ import bark_notifier as bark
 from avatar_cache import speaker_avatar_url
 
 try:
-    from test_signals_toast_settings import WindowCase
+    from window_case import WindowCase
 except ImportError:
-    from tests.test_signals_toast_settings import WindowCase
+    from tests.window_case import WindowCase
 import ui_window as ui
 
 FAKE_KEY = "FakeKeyForTests01"

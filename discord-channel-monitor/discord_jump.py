@@ -7,7 +7,7 @@ import subprocess
 import sys
 import webbrowser
 
-from signal_tools import message_link, web_message_link
+from message_links import message_link, web_message_link
 
 
 def protocol_registered() -> bool:
