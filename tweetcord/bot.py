@@ -59,7 +59,8 @@ async def on_ready():
 
     bot.tree.on_error = on_tree_error
     for filename in os.listdir('./cogs'):
-        if filename.endswith('.py'):
+        # on_ready fires again after a reconnect that could not resume
+        if filename.endswith('.py') and f'cogs.{filename[:-3]}' not in bot.extensions:
             await bot.load_extension(f'cogs.{filename[:-3]}')
     log.info(f'{bot.user} is online')
     slash = await bot.tree.sync()
@@ -113,7 +114,10 @@ async def upload_data(ctx: commands.context.Context):
 
 @bot.event
 async def on_tree_error(itn: discord.Interaction, error: app_commands.AppCommandError):
-    await itn.response.send_message(error, ephemeral=True)
+    if itn.response.is_done():
+        await itn.followup.send(str(error), ephemeral=True)
+    else:
+        await itn.response.send_message(str(error), ephemeral=True)
     log.warning(f'an error occurred but was handled by the tree error handler, error message : {error}')
 
 

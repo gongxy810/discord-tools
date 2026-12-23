@@ -51,7 +51,7 @@ class ParsedTweet():
                 self.media.video_link = source.media[0].expanded_url if self.media.type == 'video' else None
             else:
                 self.media.type, self.media.urls, self.media.length, self.media.video_link = None, [], 0, None
-            self.media.mosaic_url = None
+            self.media.mosaic_url = self.media.urls[0] if self.media.urls else None
 
         elif isinstance(source, dict):
             tweet_data = source.get('tweet', {})
@@ -73,7 +73,7 @@ class ParsedTweet():
             if tweet_data.get('reposted_by', {}):
                 author_name = tweet_data.get('author', {}).get('screen_name', None)
                 rt_info = f"RT [@{author_name}](https://twitter.com/{author_name}): "
-                self.text = rt_info + self.text
+                self.text = rt_info + (self.text or '')
                 if self.trans_text: self.trans_text = rt_info + self.trans_text
 
             if not media_data.get('all') and 'quote' in tweet_data:
