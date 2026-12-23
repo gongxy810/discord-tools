@@ -1,4 +1,6 @@
+import contextlib
 import time
+import shutil
 import sys
 import json
 import os
@@ -32,7 +34,7 @@ from name_cache import NAMES_PATH, NameCache, discord_json_fetcher
 from avatar_cache import AvatarDownloader, avatar_url, speaker_avatar_url
 from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GREEN, MONO_FONT_CSS,
                    UI_FONT_CSS, EdgeTab, GlassIconButton, StatusDot, accent_colors, accent_key, app_icon,
-                   app_icon_pixmap, capsule_button_qss, combo_qss, current_icon_ico, dialog_qss,
+                   app_icon_pixmap, capsule_button_qss, current_icon_ico, dialog_qss,
                    RADIUS as GLASS_RADIUS, INNER_RADIUS, GlassPill, glass_layers,
                    paint_glass, pal, rgba as glass_rgba, style_scroll_area, set_accent, set_icon_choice, style_combo_popup, theme_bus,
                    apply_tooltip_theme, paint_rim,
@@ -326,12 +328,25 @@ def load_config() -> dict:
                 if not cfg.get("token") and default_token:
                     cfg["token"] = default_token
         except Exception:
-            pass
+            # Defaults are used and the next save replaces the file: keep the unreadable one.
+            with contextlib.suppress(OSError):
+                shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".broken")
     return cfg
 
 def save_config(cfg: dict):
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    """Write a temporary file, then swap it in: a crash or a full disk mid-write must not
+    destroy the settings and the token."""
+    text = json.dumps(cfg, ensure_ascii=False, indent=2)
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    try:
+        os.replace(tmp, CONFIG_PATH)
+    except PermissionError:            # Windows: another program has the file open right now
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            f.write(text)
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
 
 
 COMBO_AVATAR_SIZE = 18
@@ -2425,8 +2440,8 @@ class MessageActions:
 
 
 class DiscordMessageCard(MessageActions, GlassFrame):
-    floats = True
     """Raw message card (member watches & channel groups): avatar, names, ET time, colour per member."""
+    floats = True
     AVATAR_SIZE = 30
     GUILD_ICON_SIZE = 16
     # Set by the main window: NameCache, url -> QPixmap|None, guild_id -> QPixmap.
@@ -2981,7 +2996,18 @@ class FavoriteMessageRow(MessageActions, QFrame):
         self.link_labels = (self.meta,)                      # author · time -> open in Discord
         self.watch_children((self.badge, self.meta, self.body))
         self.meta.setToolTip(tr("card.link_tip"))
+        self._language = language()
         self.set_theme(theme)
+
+    def shows(self, message: dict, theme) -> bool:
+        """This row already shows exactly this message, so it can stay instead of being rebuilt."""
+        return self.theme == theme and self._language == language() and self.message == message
+
+    def refresh_text(self):
+        """Names of mentioned users / roles may have arrived since the row was built."""
+        text = readable_text(self.message)
+        if text != self.body.text():
+            self.body.setText(text)
 
     def action_text(self) -> str:
         return self.body.text()
@@ -3199,8 +3225,8 @@ class ViewModeSwitch(QFrame):
 
 
 class FavoriteChannelCard(GlassFrame):
-    floats = True
     """⭐ favourite channel: server icon + #name, 折叠/3条/全部, ×; pinned entry; feed."""
+    floats = True
     EXPANDED_MAX_HEIGHT = 260
 
     def __init__(self, channel_id, theme="dark", parent=None, on_remove=None, on_unpin=None,
@@ -3255,14 +3281,33 @@ class FavoriteChannelCard(GlassFrame):
 
     @staticmethod
     def _fill(layout, messages, theme):
-        while layout.count():
-            widget = layout.takeAt(0).widget()
-            if widget is not None:
-                widget.hide()          # deleteLater alone leaves it painted until the next event loop
-                widget.setParent(None)
-                widget.deleteLater()
-        for m in messages:
-            layout.addWidget(FavoriteMessageRow(m, theme))
+        """Show `messages`; rows already showing one of them stay, so a new message costs one
+        new row instead of rebuilding the whole card."""
+        wanted = {m.get("id"): m for m in messages}
+        kept = {}
+        for i in reversed(range(layout.count())):
+            row = layout.itemAt(i).widget()
+            if isinstance(row, FavoriteMessageRow):
+                key = row.message.get("id")
+                if key and key in wanted and key not in kept and row.shows(wanted[key], theme):
+                    kept[key] = row
+                    continue
+            layout.takeAt(i)
+            if row is not None:
+                row.hide()             # deleteLater alone leaves it painted until the next event loop
+                row.setParent(None)
+                row.deleteLater()
+        for index, m in enumerate(messages):
+            row = kept.pop(m.get("id"), None)
+            if row is None:
+                row = FavoriteMessageRow(m, theme)
+                layout.insertWidget(index, row)
+                row.show()             # counted in the height now, not at the next event loop
+                continue
+            row.refresh_text()
+            if layout.itemAt(index).widget() is not row:
+                layout.removeWidget(row)
+                layout.insertWidget(index, row)
 
     def set_data(self, title, guild_icon, pin, messages, mode=None):
         self.title_text = title
@@ -3783,7 +3828,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.theme = self.config.get("theme", "dark")
         # Unread live messages (WeChat-style badge on the edge tab); history never counts.
         self.unread_count = 0
-        self._counted_ids = set()
+        self._counted_ids = {}          # message ids already counted (a dict keeps their order)
         self.self_user = {}             # logged-in account from READY
         self._self_avatar_url = ""
         self._self_avatar = None
@@ -4848,7 +4893,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         view = self.scroll.viewport().height()
         bottom = top + view
         near = [c for c in cards if c.y() + c.height() >= top - view and c.y() <= bottom + view]
-        far = [c for c in cards if c not in near]
+        near_ids = set(map(id, near))
+        far = [c for c in cards if id(c) not in near_ids]
 
         def apply(card):
             card.apply_colors()
@@ -5817,9 +5863,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if msg_id:
             if msg_id in self._counted_ids:
                 return
-            self._counted_ids.add(msg_id)
-            if len(self._counted_ids) > 5000:
-                self._counted_ids = set(list(self._counted_ids)[-2000:])
+            self._counted_ids[msg_id] = True
+            if len(self._counted_ids) > 5000:      # forget the oldest ones, never recent ones
+                self._counted_ids = dict.fromkeys(list(self._counted_ids)[-2000:])
         self.unread_count += 1
         self.update_edge_label()
         # Live messages only (history never reaches here); cooldown + quiet-hours mute inside.

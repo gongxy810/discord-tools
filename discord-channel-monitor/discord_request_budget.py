@@ -66,7 +66,10 @@ def request_slot(cancelled=lambda: False):
             yield cooldown
         finally:
             # Lock stays held across the request, including response parsing.
-            out = os.open(STATE, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            # Written aside, then swapped in: a truncated file would block every later request.
+            tmp = f'{STATE}.tmp'
+            out = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
             with os.fdopen(out, 'w') as f:
                 json.dump({'next_request_at': next_request}, f)
+            os.replace(tmp, STATE)
             _unlock(lock)

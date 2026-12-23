@@ -18,7 +18,7 @@ if os.name == "nt":
 else:
     import fcntl
     msvcrt = None
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from pathlib import Path
 
 # Default endpoint targets Chrome (multi-window, multi-agent friendly), not Discord Desktop.
@@ -157,16 +157,6 @@ def _write_token_cache_unlocked(token):
         raise
 
 
-def _save_token_cache(token):
-    """Take the exclusive lock and write atomically. Don't call this from
-    inside an already-held lock — fcntl.flock blocks on re-acquire."""
-    try:
-        with _TokenLock(exclusive=True):
-            _write_token_cache_unlocked(token)
-    except Exception:
-        pass
-
-
 async def _extract_token_via_cdp():
     """Walk Discord's webpack module cache to find the auth token store.
 
@@ -174,7 +164,8 @@ async def _extract_token_via_cdp():
       • Chrome with a discord.com tab open (preferred — supports parallel agents)
       • Discord Desktop (single renderer, the URL is also discord.com)
     """
-    data = urllib.request.urlopen(f"{CDP_ENDPOINT}/json/list").read()
+    with urllib.request.urlopen(f"{CDP_ENDPOINT}/json/list", timeout=10) as resp:
+        data = resp.read()
     pages = json.loads(data)
     ws_url = None
     for p in pages:
@@ -346,8 +337,8 @@ def _request_json(url: str, token: str, attempts: int = 4):
     last_error = None
     for attempt in range(attempts):
         try:
-            resp = urllib.request.urlopen(req, timeout=15)
-            return json.loads(resp.read())
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read())
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
             if e.code == 401:
@@ -583,7 +574,8 @@ def download_attachments(
                 ),
             })
             try:
-                data = urllib.request.urlopen(req, timeout=30).read()
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = resp.read()
                 dest.write_bytes(data)
                 manifest.append({
                     "id": m.get("id"),

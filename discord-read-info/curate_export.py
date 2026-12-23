@@ -21,6 +21,7 @@ import shutil
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -122,8 +123,13 @@ def body(r: dict) -> str:
     return clean_text("\n".join(p for p in parts if p))
 
 
+@lru_cache(maxsize=None)
+def _parse_ts(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
 def ts(r: dict) -> datetime:
-    return datetime.fromisoformat(r["timestamp_utc"].replace("Z", "+00:00"))
+    return _parse_ts(r["timestamp_utc"])         # the same messages are compared many times
 
 
 def day(r: dict) -> str:
@@ -370,15 +376,18 @@ def build(export: Path, other_exports: list[Path] = ()) -> dict:
             shutil.copy2(p, d2 / f"recovered_{p.name}")
     for base in other_exports:  # copies posted elsewhere that this export does not contain
         for p in sorted(Path(base).rglob("*")):
-            if p.is_file() and is_msg.search(p.name) and OUT_NAME not in p.parts and sha(p) not in seen:
+            if p.is_file() and is_msg.search(p.name) and OUT_NAME not in p.parts:
+                digest = sha(p)
+                if digest in seen:
+                    continue
                 dest = d2 / "from_other_exports" / f"{Path(base).name}_{safe_name(p.name, 60)}"
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(p, dest)
-                seen[sha(p)] = dest.name
+                seen[digest] = dest.name
                 rows.append({"copied_to": f"from_other_exports/{dest.name}",
                              "original_path": str(p.resolve()), "channel": p.parent.parent.name + " (not in this export)",
                              "timestamp_et": "", "message_url": None, "bytes": p.stat().st_size,
-                             "sha256": sha(p), "same_content_as": None, "first_line": ""})
+                             "sha256": digest, "same_content_as": None, "first_line": ""})
     w.json("02_message_txt_files/manifest.json", rows)
     L = ["# All message.txt files", "", "| File | Channel | Time (ET) | Bytes | Same content as | First line |", "|---|---|---|---|---|---|"]
     L += [f"| [{x['copied_to']}]({quote(x['copied_to'])}) | {x['channel'].replace('|', '｜')} | {x['timestamp_et'][:16]} | "
@@ -468,9 +477,9 @@ def build(export: Path, other_exports: list[Path] = ()) -> dict:
         text = p.read_text(encoding="utf-8", errors="replace")
         lines = [f"L{n}: {ln.strip()[:220]}" for n, ln in enumerate(text.splitlines(), 1) if _SNIPPET.search(ln)]
         relevant = any(re.search(r"yehangshe|夜航|(?<![a-z])yhs(?![a-z])|dashboard|看板|面板", x, re.I) for x in (text,))
-        if not relevant or sha(p) in seen_h:
+        if not relevant or (digest := sha(p)) in seen_h:
             continue
-        seen_h.add(sha(p))
+        seen_h.add(digest)
         early = day(r) < NOV
         n_files += not early
         head = (f"### {a['filename']} — {r['timestamp_et'][:16]} — {where(r)}"

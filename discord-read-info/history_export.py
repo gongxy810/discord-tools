@@ -38,6 +38,7 @@ MESSAGE_PARENTS = {TEXT, ANNOUNCEMENT}
 FORUM_TYPES = {FORUM, MEDIA}
 PAGE = 100
 PAGE_DELAY = 0.35
+CHECKPOINT_SECONDS = 10.0
 _URL = re.compile(r"https?://[^\s<>()\[\]{}\"'`|]+")
 
 
@@ -457,6 +458,16 @@ def export_history(token: str, out_dir: str, day_from: date, day_to: date, *,
         "window_utc": [lo.isoformat(), hi.isoformat()], "download_attachments": download,
     }
 
+    saved_at = None
+
+    def checkpoint() -> None:
+        """The manifest holds every message so far; rewriting it after every channel gets slower
+        and slower, so at most every CHECKPOINT_SECONDS."""
+        nonlocal saved_at
+        if saved_at is None or time.monotonic() - saved_at >= CHECKPOINT_SECONDS:
+            write_manifest(False)
+            saved_at = time.monotonic()
+
     def write_manifest(final: bool) -> dict:
         m = {"params": params, "complete": final, "stats": stats,
              "exported_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -517,7 +528,7 @@ def export_history(token: str, out_dir: str, day_from: date, day_to: date, *,
             "thread": is_thread, "channel_name": ch.get("name"),
             "parent_channel_name": info["parent_name"], "parent_channel_id": info["parent_id"]}),
             messages=found, status=info["status"])
-        write_manifest(False)  # checkpoint after every channel
+        checkpoint()
 
     manifest = write_manifest(True)
     (out / "summary.md").write_text(render_summary(manifest), encoding="utf-8")

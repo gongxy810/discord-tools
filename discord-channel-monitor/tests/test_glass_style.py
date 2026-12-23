@@ -45,7 +45,7 @@ class TestSheerTint(unittest.TestCase):
         self.assertTrue(0.06 <= light <= 0.12)
 
     def test_no_wallpaper_glass_offscreen(self):
-        QApplication.instance() or QApplication([])
+        app = QApplication.instance() or QApplication([])  # noqa: F841 - keep a reference
         widget = QWidget()
         self.assertFalse(win_glass.apply(widget))
         self.assertFalse(win_glass.is_floating(widget))
@@ -234,7 +234,8 @@ class TestThemeSwitch(WindowCase):
         with patch.object(ui, "QPixmap", wraps=ui.QPixmap) as pixmap:
             w.card.set_background("", 55)
             w.toggle_theme()
-        self.assertFalse(any(call.args and call.args[0] for call in pixmap.call_args_list))
+        loaded = [c for c in pixmap.call_args_list if c.args and isinstance(c.args[0], str) and c.args[0]]
+        self.assertEqual(loaded, [])      # blank placeholder pixmaps (width, height) are fine
 
 
 if __name__ == "__main__":

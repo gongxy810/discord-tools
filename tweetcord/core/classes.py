@@ -106,7 +106,7 @@ class ParsedTweet():
                  self.media.mosaic_url = self.media.urls[0]
                  
             try: self.media.video_link = tweet_data['raw_text']['facets'][0]['replacement']
-            except: self.media.video_link = None
+            except (KeyError, IndexError, TypeError): self.media.video_link = None
             
         elif isinstance(source, BeautifulSoup):
             meta_image = source.find('meta', property='og:image')

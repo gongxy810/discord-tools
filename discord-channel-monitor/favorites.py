@@ -141,12 +141,14 @@ class FavoritesModel:
         if message.get("guild_id"):
             self.guilds[cid] = str(message["guild_id"])
         msg_id = _int_id(message)
-        bucket = self.messages[cid]
-        if any(_int_id(m) == msg_id for m in bucket):
+        bucket = self.messages[cid]                # newest first
+        newest = not bucket or msg_id > _int_id(bucket[0])
+        if not newest and any(_int_id(m) == msg_id for m in bucket):
             return False
         compact = compact_message(message)
-        bucket.append(compact)
-        bucket.sort(key=_int_id, reverse=True)
+        bucket.insert(0, compact)
+        if not newest:                             # late arrival: put it in its place
+            bucket.sort(key=_int_id, reverse=True)
         del bucket[MAX_MESSAGES:]
         pin = self.pins.get(cid)
         if compact["kind"] == "stop_out":

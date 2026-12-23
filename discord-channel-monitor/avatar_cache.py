@@ -1,13 +1,16 @@
 """Discord avatar URLs plus a background downloader with disk + memory cache."""
 import hashlib
+import os
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import http_pool
 
 AVATAR_DIR = Path.home() / '.local/state/dennis-tape-monitor/avatars'
+FAILED_RETRY_SECONDS = 60
 
 
 def avatar_url(author: dict, size: int = 64) -> str:
@@ -74,6 +77,7 @@ class AvatarDownloader:
         self._fetch = fetch or self._http_get
         self._memory = {}
         self._inflight = set()
+        self._failed = {}          # url -> time of the last failed download
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="avatar")
 
@@ -98,7 +102,7 @@ class AvatarDownloader:
                 self._memory[url] = data
             return data
         with self._lock:
-            if url in self._inflight:
+            if url in self._inflight or time.time() - self._failed.get(url, 0) < FAILED_RETRY_SECONDS:
                 return None
             self._inflight.add(url)
         self._executor.submit(self._download, url)
@@ -110,7 +114,10 @@ class AvatarDownloader:
             data = self._fetch(url)
             if data:
                 self.cache_dir.mkdir(parents=True, exist_ok=True)
-                self._path(url).write_bytes(data)
+                target = self._path(url)
+                tmp = target.with_suffix(".part")      # never leave half an image in the cache
+                tmp.write_bytes(data)
+                os.replace(tmp, target)
         except Exception:
             data = None
         finally:
@@ -118,6 +125,9 @@ class AvatarDownloader:
                 self._inflight.discard(url)
                 if data:
                     self._memory[url] = data
+                    self._failed.pop(url, None)
+                else:
+                    self._failed[url] = time.time()
         if data:
             self.on_ready(url, data)
 

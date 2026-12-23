@@ -77,7 +77,7 @@ class AccountTracker():
                 try:
                     await app.load_auth_token(account_token)
                     return app
-                except Exception as e:
+                except Exception:
                     log.error(f"authentication failed for account: {account_name} [Attempt {attempt + 1}/{max_attempts}]")
                     if attempt < max_attempts - 1:
                         await asyncio.sleep(5)
@@ -93,7 +93,7 @@ class AccountTracker():
                 sys.exit(1)
 
         # Initial user list for notification tasks
-        for (username, client_used), _ in self.latest_tweet_timestamps.items():
+        for username, client_used in self.latest_tweet_timestamps:
             self.bot.loop.create_task(self.notification(username, client_used)).set_name(username)
         
         self.bot.loop.create_task(self.tasksMonitor()).set_name('TasksMonitor')
