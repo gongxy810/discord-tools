@@ -306,7 +306,7 @@ Your phone downloads the picture from `cdn.discordapp.com` (avatars) or `raw.git
 - **Group** (default `discord`) is not shown in the title. It stacks notifications together in Notification Center and sorts the message history in the Bark app. Change it in **Bark group**.
 - The app name "Bark" itself can't be changed.
 
-**Sound (`bark_sound`)**: the default is `glass`. To change it, open the sound list in the Bark app to hear the built-in tones, then type the exact name into **Bark sound**, without `.caf`. Examples: `alarm`, `bell`, `chime`, `minuet`, `horn`, `silence`. An empty field goes back to `glass`.
+**Sound (`bark_sound`)**: the default is `glass`. To change it, open the sound list in the Bark app to hear the built-in tones, then type the exact name into **Bark sound**, without `.caf`. Examples: `alarm`, `bell`, `chime`, `minuet`, `horn`, `silence`. An empty field goes back to `glass`. `silence`, and **Bark: mute** on a special member, are always sent at the `passive` level: the message is only listed in Notification Center, with no sound and no screen wake.
 
 ### 6. Preview it in Settings
 
