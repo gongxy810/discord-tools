@@ -134,7 +134,8 @@ class Notification(Cog_Extension):
                             await cursor.execute('REPLACE INTO notification (user_id, channel_id, role_id, enable_type, enable_media_type) VALUES (?, ?, ?, ?, ?)', (match_user['id'], str(channel.id), roleID, enable_type, media_type))
                             
                             if match_user['enabled'] == 0:
-                                await cursor.execute('UPDATE user SET enabled = 1 WHERE id = ?', (match_user['id'],))
+                                # Start from now, otherwise every tweet since the user was removed counts as new
+                                await cursor.execute('UPDATE user SET enabled = 1, latest_tweet = ? WHERE id = ?', (get_utcnow(), match_user['id']))
                                 
                             await db.commit()
 
@@ -196,9 +197,10 @@ class Notification(Cog_Extension):
                     return
                 try:
                     
-                    await cursor.execute('SELECT user_id FROM notification, user WHERE username = ? COLLATE NOCASE AND channel_id = ? AND user_id = id AND notification.enabled = 1', (username, channel_id))
+                    await cursor.execute('SELECT user_id, username FROM notification, user WHERE username = ? COLLATE NOCASE AND channel_id = ? AND user_id = id AND notification.enabled = 1', (username, channel_id))
                     match_notifier = await cursor.fetchone()
                     if match_notifier is not None:
+                        username = match_notifier['username']  # tasks are named with the stored spelling
                         async with lock:
                             await db.execute('BEGIN')
                             await cursor.execute('UPDATE notification SET enabled = 0 WHERE user_id = ? AND channel_id = ?', (match_notifier['user_id'], channel_id))

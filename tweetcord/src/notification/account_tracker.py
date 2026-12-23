@@ -15,6 +15,7 @@ from core.classes import ParsedTweet
 from configs.load_configs import configs, IS_TRANSLATION_ENABLED
 from src.i18n import t
 from src.log import setup_logger
+from src.notification.date_comparator import date_comparator
 from src.notification.display_tools import gen_embed, get_action, get_footer_name
 from src.notification.get_tweets import get_tweets
 from src.notification.keyword_filter import collect_tweet_texts, load_keywords, matches_keywords
@@ -105,7 +106,14 @@ class AccountTracker():
                     async with db.execute('SELECT username, client_used, latest_tweet FROM user WHERE enabled = 1') as cursor:
                         new_timestamps = {}
                         async for row in cursor:
-                            new_timestamps[(row[0], row[1])] = row[2]
+                            key = (row[0], row[1])
+                            # A timestamp still waiting in the write queue is newer than the DB row.
+                            # Going back to the older one would send the same tweets again.
+                            cached = self.latest_tweet_timestamps.get(key)
+                            if cached and row[2] and date_comparator(cached, row[2]) > 0:
+                                new_timestamps[key] = cached
+                            else:
+                                new_timestamps[key] = row[2]
                         self.latest_tweet_timestamps = new_timestamps
                 
                 if not self.timestamps_ready.is_set():
@@ -121,15 +129,19 @@ class AccountTracker():
     async def db_writer(self):
         """Singleton task to handle all database write operations."""
         while True:
-            try:
-                username, new_timestamp = await self.db_write_queue.get()
-                async with lock:
-                    async with aiosqlite.connect(self.db_path, timeout=10) as db:
-                        await db.execute('UPDATE user SET latest_tweet = ? WHERE username = ?', (str(new_timestamp), username))
-                        await db.commit()
-                self.db_write_queue.task_done()
-            except Exception as e:
-                log.error(f"error in db_writer: {e}")
+            username, new_timestamp = await self.db_write_queue.get()
+            for attempt in range(1, 4):
+                try:
+                    async with lock:
+                        async with aiosqlite.connect(self.db_path, timeout=10) as db:
+                            await db.execute('UPDATE user SET latest_tweet = ? WHERE username = ?', (str(new_timestamp), username))
+                            await db.commit()
+                    break
+                except Exception as e:
+                    log.error(f"error in db_writer for {username} [Attempt {attempt}/3]: {e}")
+                    if attempt < 3:
+                        await asyncio.sleep(attempt)
+            self.db_write_queue.task_done()
 
     async def notification(self, username: str, client_used: str):
         while True:
@@ -217,8 +229,14 @@ class AccountTracker():
                         p_tweet, embeds = None, None
                         
                         if EMBED_TYPE == 'built_in':
-                            p_tweet = await get_parsed_tweet(tweet, self.session, lang=lang)
-                            embeds = gen_embed(tweet, p_tweet)
+                            try:
+                                p_tweet = await get_parsed_tweet(tweet, self.session, lang=lang)
+                                embeds = gen_embed(tweet, p_tweet)
+                            except Exception as e:
+                                # An unusual tweet or an unreachable FxTwitter must not end this task and drop the tweet
+                                log.warning(f'failed to parse {tweet.url} ({type(e).__name__}: {e}), using the basic tweet data')
+                                p_tweet = ParsedTweet(tweet)
+                                embeds = gen_embed(tweet, p_tweet)
                             if view is None and p_tweet.media.type == 'video' and configs['embed']['built_in']['video_link_button']:
                                 button_url = p_tweet.media.video_link or tweet.url
                                 view = gen_view(t('display.button.view_video'), button_url)
@@ -237,12 +255,18 @@ class AccountTracker():
                             if IS_TRANSLATION_ENABLED:
                                 url += f"/{lang}"
 
-                        mention = f"{channel.guild.get_role(int(data['role_id'])).mention} " if data['role_id'] else ''
+                        role = channel.guild.get_role(int(data['role_id'])) if data['role_id'] else None
+                        mention = f"{role.mention} " if role else ''
                         author, action = tweet.author.name, get_action(tweet)
                         
                         if not data['customized_msg']: msg = configs['default_message']
                         else: msg = re.sub(r":(\w+):", lambda match: replace_emoji(match, channel.guild), data['customized_msg']) if configs['emoji_auto_format'] else data['customized_msg']
-                        msg = msg.format(mention=mention, author=author, action=action, url=url)
+                        fields = {'mention': mention, 'author': author, 'action': action, 'url': url}
+                        try:
+                            msg = msg.format(**fields)
+                        except (KeyError, IndexError, ValueError, AttributeError) as e:
+                            log.warning(f"invalid customized message for {username} at {channel.mention} ({type(e).__name__}: {e}), using the default message")
+                            msg = configs['default_message'].format(**fields)
 
                         await self._send_notification(channel, msg, current_view, current_embeds)
                     except (discord.errors.DiscordServerError, aiohttp.ClientError, asyncio.TimeoutError, ConnectionResetError) as e:
