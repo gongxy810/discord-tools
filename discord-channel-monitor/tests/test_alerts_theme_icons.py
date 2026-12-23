@@ -41,7 +41,7 @@ class TestAlertParser(unittest.TestCase):
     def test_updates_edit_in_place_without_duplicates(self):
         book = AlertBook()
         alert, kind = book.ingest({"id": "1", "channel_id": "9", "content": "BTO $QQQ 720p 10/19 @0.70"})
-        self.assertEqual((kind, alert.label, alert.entry_text), ("created", "$QQQ 720P", "@0.70"))
+        self.assertEqual((kind, alert.label, alert.entry), ("created", "$QQQ 720P", 0.70))
         for i, line in enumerate(["$QQQ @0.92 from 0.70 | +31%", "$QQQ @1.23 from 0.70 | +75%",
                                   "$QQQ @1.40 from 0.70 | +100%"], start=2):
             _a, kind = book.ingest({"id": str(i), "channel_id": "9", "content": line})
@@ -60,8 +60,8 @@ class TestAlertParser(unittest.TestCase):
                                        "referenced_message": {"id": "10", "content": "Lotto 715P @ 50"}})
             self.assertEqual(kind, "updated")
         self.assertEqual(len(book), 1)
-        self.assertEqual((alert.label, alert.entry_text, alert.gain_text, alert.note),
-                         ("715P", "@0.50", "+256%", "2 baggs"))
+        self.assertEqual((alert.label, alert.entry, alert.gain_text, alert.note),
+                         ("715P", 0.50, "+256%", "2 baggs"))
 
     def test_reply_to_unseen_entry_creates_it(self):
         book = AlertBook()

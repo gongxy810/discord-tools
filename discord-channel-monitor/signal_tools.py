@@ -173,11 +173,6 @@ class KeywordRules:
         self.strong = compile_rule(strong)
         self.noise = compile_rule(noise)
 
-    @classmethod
-    def from_config(cls, cfg: dict):
-        cfg = cfg or {}
-        return cls(cfg.get("strong_keywords", DEFAULT_STRONG_KEYWORDS), cfg.get("noise_keywords", DEFAULT_NOISE_KEYWORDS))
-
     def classify(self, message) -> str:
         """"noise" | "strong" | "" for a message dict or plain text."""
         text = message_text(message)

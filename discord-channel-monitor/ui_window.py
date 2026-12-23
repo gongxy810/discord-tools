@@ -465,12 +465,12 @@ class FilterPopup(QFrame):
 
     def showEvent(self, event):
         super().showEvent(event)
-        win_glass.apply(self, self.theme)
+        win_glass.apply(self)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
-                    win_glass.outer_radius(self, self.RADIUS), self.theme, blurred=win_glass.is_blurred(self),
+                    self.RADIUS, self.theme, blurred=win_glass.is_blurred(self),
                     widget=self)
         painter.end()
 
@@ -503,10 +503,6 @@ class HeaderAvatar(QWidget):
             self._applied = self.side = side
             self.setFixedSize(side + 2, side + 2)
             self.update()
-
-    @property
-    def shows_account(self) -> bool:
-        return self.connected
 
     def configure(self, connected, avatar=None, initial="", badge_color=LIVE_GREEN):
         self.connected = bool(connected)
@@ -1561,7 +1557,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.opacity_val_lbl.setStyleSheet(f"color: {accent_colors()[0]}; font-weight: 600;")
         self.bg_image_label.setStyleSheet(f"color: {p['muted']}; font-size: 11px;")
         if win_glass.is_blurred(self):
-            win_glass.apply(self, theme)
+            win_glass.apply(self)
         self.update()
 
     def _preview_accent(self, *_):
@@ -2063,12 +2059,12 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
             geo = screen.availableGeometry()
             self.resize(min(self.width(), geo.width() - 40), min(self.height(), geo.height() - 40))
         self.center_on_screen()
-        win_glass.apply(self, self.theme)
+        win_glass.apply(self)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
-                    win_glass.outer_radius(self, self.RADIUS), self.theme, blurred=win_glass.is_blurred(self),
+                    self.RADIUS, self.theme, blurred=win_glass.is_blurred(self),
                     widget=self)
         painter.end()
 
@@ -2086,7 +2082,6 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
                 return
             if pos.y() < 48:
                 self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-                win_glass.set_moving(self, True)
                 event.accept()
                 return
         super().mousePressEvent(event)
@@ -2107,7 +2102,6 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self._resize_edges = Qt.Edge(0)
         if self._drag_offset is not None:
             self._drag_offset = None
-            win_glass.set_moving(self, False)
         super().mouseReleaseEvent(event)
 
 
@@ -2145,7 +2139,7 @@ class GlassBackgroundCard(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = win_glass.outer_radius(self, self.RADIUS)
+        radius = self.RADIUS
         if win_glass.is_floating(self):
             # One shared outer plate: the wallpaper stays visible through a sheer veil and a
             # rim, and the pills sit inside it. (It also keeps the mouse for drag / resize.)
@@ -2220,7 +2214,7 @@ class GlassFrame(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         accent = self.paint_accent()
-        radius = win_glass.outer_radius(self, self.radius) if self.fills_window else self.radius
+        radius = self.radius
         floating = self.fills_window or (self.floats and win_glass.is_floating(self))
         paint_glass(painter, rect, radius, self.theme, tint=accent, blurred=win_glass.is_blurred(self),
                     surface="window" if floating else "card", hover=self.hovered, widget=self)
@@ -2931,12 +2925,12 @@ class ImagePreviewDialog(QDialog):
             btn.setStyleSheet(capsule_button_qss(theme) + " QPushButton { padding: 3px 12px; font-size: 11px; border-radius: 12px; }")
         self.close_button.set_theme(theme)
         if win_glass.is_blurred(self):
-            win_glass.apply(self, theme)
+            win_glass.apply(self)
         self.update()
 
     def showEvent(self, event):
         super().showEvent(event)
-        win_glass.apply(self, self.theme)
+        win_glass.apply(self)
         QTimer.singleShot(0, self.view.fit)
 
     def keyPressEvent(self, event):
@@ -2948,7 +2942,7 @@ class ImagePreviewDialog(QDialog):
     def paintEvent(self, event):
         painter = QPainter(self)
         paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
-                    win_glass.outer_radius(self, self.RADIUS), self.theme, blurred=win_glass.is_blurred(self),
+                    self.RADIUS, self.theme, blurred=win_glass.is_blurred(self),
                     widget=self)
         painter.end()
 
@@ -3237,7 +3231,6 @@ class FavoriteChannelCard(GlassFrame):
         self.mode = mode
         self.on_mode = on_mode
         self.messages = []
-        self.title_text = f"#{channel_id}"
         layout = self._outer = QVBoxLayout(self)
         head = QHBoxLayout()
         head.setSpacing(6)
@@ -3276,10 +3269,6 @@ class FavoriteChannelCard(GlassFrame):
         layout.addWidget(self.empty_label)
         self.set_theme(theme)
 
-    @property
-    def expanded(self):
-        return self.mode == "all"
-
     @staticmethod
     def _fill(layout, messages, theme):
         """Show `messages`; rows already showing one of them stay, so a new message costs one
@@ -3311,7 +3300,6 @@ class FavoriteChannelCard(GlassFrame):
                 layout.insertWidget(index, row)
 
     def set_data(self, title, guild_icon, pin, messages, mode=None):
-        self.title_text = title
         self.title.setText(title)
         self.title.setToolTip(title)
         if guild_icon is not None and not guild_icon.isNull():
@@ -3579,7 +3567,7 @@ class AddFavoriteDialog(QDialog):
         self.ok_btn.setStyleSheet(capsule_button_qss(theme, primary=True))
         self.cancel_btn.setStyleSheet(capsule_button_qss(theme))
         if win_glass.is_blurred(self):
-            win_glass.apply(self, theme)
+            win_glass.apply(self)
         self.update()
 
     def values(self):
@@ -3599,12 +3587,12 @@ class AddFavoriteDialog(QDialog):
         if parent is not None:
             g = parent.frameGeometry()
             self.move(g.center().x() - self.width() // 2, g.top() + 80)
-        win_glass.apply(self, self.theme)
+        win_glass.apply(self)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         paint_glass(painter, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
-                    win_glass.outer_radius(self, self.RADIUS), self.theme, blurred=win_glass.is_blurred(self),
+                    self.RADIUS, self.theme, blurred=win_glass.is_blurred(self),
                     widget=self)
         painter.end()
 
@@ -3774,12 +3762,12 @@ class MessageToast(QWidget):
         self.author_label.setStyleSheet(f"color: {name_color}; font-family: {UI_FONT_CSS}; font-size: 11px; font-weight: 600; background: transparent;")
         self.preview_label.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 11px; background: transparent;")
         if win_glass.is_blurred(self):
-            win_glass.apply(self, theme)
+            win_glass.apply(self)
         self.card.update()
 
     def showEvent(self, event):
         super().showEvent(event)
-        win_glass.apply(self, self.theme)
+        win_glass.apply(self)
         QTimer.singleShot(20, lambda: self.raise_() if self.isVisible() else None)
 
     def place(self, pos: QPoint, animate=True):
@@ -4854,7 +4842,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if self.card_shadow is not None:
             self.card_shadow.setColor(p["shadow"])
         if win_glass.is_blurred(self):
-            win_glass.apply(self, self.theme)
+            win_glass.apply(self)
         self.title_lbl.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 14px;"
                                      " font-weight: 600; letter-spacing: 0.2px; background: transparent;")
         self.status_text.setStyleSheet(f"color: {p['subtle']}; font-size: 10px; background: transparent;")
@@ -5023,7 +5011,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.apply_minimum_size()
 
     def apply_native_glass(self):
-        if win_glass.apply(self, self.theme):
+        if win_glass.apply(self):
             if self._panel_margin:
                 self._panel_margin = 0
                 if not self._compact:
@@ -5084,7 +5072,6 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.start_resize(edges, event.globalPosition().toPoint())
             return True
         if self.in_header(pos):
-            win_glass.set_moving(self, True)
             self._dragging = True
             self._drag_start_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             return True
@@ -5105,8 +5092,6 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.move(new_pos)
 
     def _release(self):
-        if self._dragging:
-            win_glass.set_moving(self, False)
         was_active = self._dragging or bool(self._resize_edges)
         self._dragging = False
         self._resize_edges = Qt.Edge(0)
@@ -5130,8 +5115,6 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.config.update(values)
         save_config(self.config)
         return True
-
-    save_window_size = save_window_geometry      # older name
 
     def moveEvent(self, event):
         super().moveEvent(event)

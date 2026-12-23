@@ -25,7 +25,6 @@ from src.db_function.readonly_db import connect_readonly
 from src.db_function.init_db import init_latest_tweet_on_startup
 
 EMBED_TYPE: str = configs['embed']['type']
-SERVICE: str = configs['embed']['proxy']['service']
 DOMAIN_NAME: str = configs['embed']['proxy']['domain_name']
 
 log = setup_logger(__name__)

@@ -45,7 +45,7 @@ discord-tools/
 
 ## 1. discord-channel-monitor
 
-**环境**：Windows 11，Python 3.11+。依赖见 `requirements.txt`（PyQt6、websockets、python-socks、requests、exchange-calendars、tzdata，Pillow 仅 `tools/crop_icons.py` 用）。该目录有**独立** `.venv`。
+**环境**：Windows 11，Python 3.11+。依赖见 `requirements.txt`（PyQt6、websockets、python-socks、requests、tzdata，Pillow 仅 `tools/crop_icons.py` 用）。该目录有**独立** `.venv`。
 
 **创建环境**
 

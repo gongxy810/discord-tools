@@ -35,7 +35,7 @@ def _check_wallpaper():
             widget.update()
 
 
-def apply(widget, theme="dark") -> bool:
+def apply(widget) -> bool:
     """Make `widget`'s window floating glass. False (silently) when there is no wallpaper."""
     global _follower, _timer, _seen
     if not wallpaper.supported() or not wallpaper.monitors():
@@ -53,10 +53,6 @@ def apply(widget, theme="dark") -> bool:
     return True
 
 
-def set_moving(widget, moving: bool):
-    widget.update()
-
-
 def is_blurred(widget) -> bool:
     window = widget.window() if widget is not None else None
     return bool(window is not None and window.property(PROPERTY))
@@ -65,7 +61,3 @@ def is_blurred(widget) -> bool:
 def is_floating(widget) -> bool:
     """Glass pills with see-through gaps: not when the user chose a background picture."""
     return is_blurred(widget) and not widget.window().property(CUSTOM_BACKGROUND)
-
-
-def outer_radius(widget, default: float) -> float:
-    return default

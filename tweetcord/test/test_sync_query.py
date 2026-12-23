@@ -1,6 +1,5 @@
 import os
 import sqlite3
-import asyncio
 import unittest
 import sys
 from unittest.mock import patch, MagicMock, AsyncMock

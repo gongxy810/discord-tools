@@ -75,7 +75,7 @@ class TestWindowResize(unittest.TestCase):
     def test_resized_size_is_saved(self):
         w = self.make_window()
         w.resize(520, 840)
-        w.save_window_size()
+        w.save_window_geometry()
         self.assertEqual((w.config["window_width"], w.config["window_height"]), (520, 840))
         self.save_mock.assert_called()
 

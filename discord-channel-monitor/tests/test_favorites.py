@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import QApplication
 
 import glass
 import ui_window as ui
-from alert_parser import is_entry_message
+from alert_parser import classify_message
 from favorites import COLLAPSED_COUNT, FavoritesModel, normalize_favorites
 
 FAV = "1300000000000000001"
@@ -31,11 +31,11 @@ class TestEntryDetection(unittest.TestCase):
 
     def test_entries(self):
         for text in self.ENTRIES:
-            self.assertTrue(is_entry_message(text), text)
+            self.assertEqual(classify_message(text), "entry", text)
 
     def test_updates_chatter_and_closes_are_not_entries(self):
         for text in self.NOT_ENTRIES:
-            self.assertFalse(is_entry_message(text), text)
+            self.assertNotEqual(classify_message(text), "entry", text)
 
 
 class TestFavoritesModel(unittest.TestCase):

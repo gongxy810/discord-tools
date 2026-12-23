@@ -3,10 +3,9 @@ import sys
 import tempfile
 import sqlite3
 import unittest
-from types import SimpleNamespace, ModuleType
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, AsyncMock
 
-import yaml
 import discord
 from discord import app_commands
 
