@@ -41,6 +41,7 @@ from glass import (ACCENTS, DEFAULT_ACCENT, DEFAULT_ICON, ICON_CHOICES, LIVE_GRE
                    ui_font)
 from favorites import FavoritesModel, normalize_favorites
 from image_cache import IMAGE_DIR, ImageCache, image_items, other_attachments
+from smooth_scroll import ListContent, SmoothScrollArea
 from sound_importer import (DEFAULT_DURATION as IMPORT_DEFAULT_DURATION, MAX_DURATION as IMPORT_MAX_DURATION, MIN_DURATION as IMPORT_MIN_DURATION,
                             SoundImportError, SoundLibrary, parse_start)
 from alert_parser import classify_message, message_text
@@ -2982,11 +2983,11 @@ class FavoriteMessageRow(MessageActions, QFrame):
         head = QHBoxLayout()
         head.setSpacing(6)
         self.badge = _label(SIGNAL_STYLES.get(self.kind, {}).get("badge", ""))
-        self.badge.setVisible(self.kind in SIGNAL_STYLES)
         self.meta = ElidedLabel(min_chars=8)
         head.addWidget(self.badge, 0)
         head.addWidget(self.meta, 1)
-        layout.addLayout(head)
+        layout.addLayout(head)                 # first: showing a parentless label opens a native window
+        self.badge.setVisible(self.kind in SIGNAL_STYLES)
         self.body = _label(readable_text(message), wrap=True)
         self.thumbs = ThumbStrip(image_items(message), theme, max_width=240)
         self.links = _label(rich=True, wrap=True)
@@ -4126,12 +4127,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         card_layout.addWidget(self.favorites_section, 0)
 
         # 滚动区域
-        self.scroll = QScrollArea()
+        self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         style_scroll_area(self.scroll, self.theme)
+        self._reading_anchor = None        # (card, its distance from the top edge) while cards are added
+        self.scroll.verticalScrollBar().rangeChanged.connect(self._restore_reading_position)
 
-        self.signals_container = QWidget()
+        self.signals_container = ListContent()
         self.signals_container.setStyleSheet("background: transparent;")
         self.signals_layout = QVBoxLayout(self.signals_container)
         self.signals_layout.setContentsMargins(0, 0, 0, 0)
@@ -5204,6 +5207,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._request_names([data.get("guild_id")], [channel_id], role_guild_ids=self.role_guilds_needed([data]))
         card = DiscordMessageCard(card_data, parent=self.signals_container, theme=self.theme)
         card.setVisible(self.card_visible(card))
+        self._keep_reading_position()
         self.signals_layout.insertWidget(0, card)
         self._trim_cards()
         if not is_history:
@@ -5213,6 +5217,29 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             if not alert_hit and rule != "noise":      # Favorite: own pop-up; noise: card only
                 self.show_toast_popup(custom_message_toast(card_data, self.names), self._et_time(data),
                                       strong=rule == "strong")
+
+    def _keep_reading_position(self):
+        """Scrolled down: remember the card being read, so a new message above does not push it
+        away. At the top the list keeps following the newest message."""
+        top = self.scroll.verticalScrollBar().value()
+        if top <= 0 or self._reading_anchor is not None:
+            return
+        for i in range(self.signals_layout.count()):
+            card = self.signals_layout.itemAt(i).widget()
+            if card is not None and card.isVisible() and card.y() + card.height() > top:
+                self._reading_anchor = (card, card.y() - top)
+                QTimer.singleShot(0, self._restore_reading_position)    # same total height: no signal
+                return
+
+    def _restore_reading_position(self, *_):
+        anchor, self._reading_anchor = self._reading_anchor, None
+        if anchor is None or self._closing or sip.isdeleted(anchor[0]) \
+                or anchor[0].parentWidget() is not self.signals_container or not anchor[0].isVisible():
+            return
+        self.signals_layout.activate()
+        offset = anchor[0].y() - anchor[1] - self.scroll.verticalScrollBar().value()
+        if offset:
+            self.scroll.shift(offset)
 
     def _belongs_in_list(self, data: dict, member_hit: bool) -> bool:
         """Not cleared, not listed yet and (channel groups) matching the keywords; marks it seen."""
@@ -5588,6 +5615,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if self._monitoring_halted:
             return
         self._stop_monitoring()
+        self.history.hold_open()
         self._rebuild_history()
         # Always connected: quiet hours only mute pop-ups (see show_toast_popup).
         self.market_lbl.setText(schedule_text(self.config))
@@ -5988,6 +6016,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                     executor.shutdown(wait=False, cancel_futures=True)
             except Exception:
                 pass
+        self.history.close()
 
     def quit_app(self):
         self._size_save_timer.stop()
