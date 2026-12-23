@@ -36,6 +36,30 @@ class Pages:
         return rows[::-1]
 
 
+class TestPrune(unittest.TestCase):
+    def test_only_messages_older_than_ten_days_go(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = HistoryStore(Path(tmp) / 'history.sqlite3')
+            old = message(0, start=NOW - timedelta(days=10, seconds=1))
+            edge = message(0, start=NOW - timedelta(days=10))
+            store.save('123', [old, edge, message(1)], advance=True)
+            store.save('9', [dict(old, channel_id='9')], advance=True)
+            self.assertEqual(store.prune(NOW), 2)
+            self.assertEqual([m['id'] for m in store.recent('123')], [edge['id'], message(1)['id']])
+            self.assertEqual(store.channels(), ['123'])
+            with store.connect() as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM progress').fetchone()[0], 2)
+            self.assertEqual(store.prune(NOW), 0)
+
+    def test_catch_up_window_is_always_shorter_than_what_is_kept(self):
+        from history_store import KEEP_DAYS
+        from trading_days import history_window_start
+        day = datetime(2026, 1, 1, 23, 59, tzinfo=NY_TZ)
+        for i in range(3 * 366):
+            now = day + timedelta(days=i)
+            self.assertGreater(history_window_start(now), now - timedelta(days=KEEP_DAYS))
+
+
 class TestHistory(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

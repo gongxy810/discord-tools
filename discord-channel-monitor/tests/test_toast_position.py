@@ -45,5 +45,33 @@ class TestToastColumn(unittest.TestCase):
         self.assertLess(w, 372)
 
 
+class TestToastsLeaveRoomForThePanel(MessageWindowCase):
+    """The edge tab's pop-ups sit where the panel opens: they must move when it does."""
+    def check(self, edge):
+        w = self.window(fixed_expanded=False, auto_hide=True, dock_edge=edge, window_width=400)
+        w.show()
+        w.collapse_panel()
+        self.assertTrue(w._compact)
+        for i, persistent in enumerate((True, True, False)):
+            w.show_toast_popup({"author_name": "A", "content": "hi", "channel_id": str(i)}, "10:00",
+                               force=True, persistent=persistent)
+        beside_tab = [t.target_pos.x() for t in w.toast_stack()]
+        self.assertEqual(len(beside_tab), 3)
+        with mock.patch.object(w, "isActiveWindow", return_value=False):   # Windows may refuse the focus
+            w.expand_panel()
+        self.assertFalse(w._compact)
+        for t in w.toast_stack():
+            self.assertFalse(ui.QRect(t.target_pos, t.size()).intersects(w.frameGeometry()))
+        w._pinned = False
+        w.collapse_panel()
+        self.assertEqual([t.target_pos.x() for t in w.toast_stack()], beside_tab)
+
+    def test_right_edge(self):
+        self.check("right")
+
+    def test_left_edge(self):
+        self.check("left")
+
+
 if __name__ == "__main__":
     unittest.main()
