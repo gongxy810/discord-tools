@@ -171,8 +171,9 @@ class ImageCache:
     def prune(self):
         """Keep at most max_files / max_bytes; the least recently used files go first."""
         try:
-            files = [(p.stat().st_mtime, p.stat().st_size, p) for p in self.cache_dir.iterdir()
-                     if p.is_file() and not p.name.endswith(".part")]
+            with os.scandir(self.cache_dir) as entries:      # one directory read, no stat per file
+                files = [(e.stat().st_mtime, e.stat().st_size, Path(e.path)) for e in entries
+                         if e.is_file() and not e.name.endswith(".part")]
         except OSError:
             return
         files.sort(reverse=True)   # newest first

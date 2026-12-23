@@ -189,17 +189,29 @@ class NameCache:
         if not isinstance(author, dict):
             return False
         name = member_display_name(message)
+        # REST messages carry no `member`: their name may hide a server nickname, so it only
+        # fills gaps. (Webhooks never have a member; their own name is the right one.)
+        certain = isinstance(message.get("member"), dict) or bool(message.get("webhook_id"))
         changed = False
         for key in ("id", "username", "global_name"):
             if author.get(key):
-                changed |= self._set("users", str(author[key]).strip().lower(), name)
+                changed |= self._learn_name(str(author[key]).strip().lower(), name, certain)
         if author.get("id") and "avatar" in author:
             changed |= self._set_user_avatar(author["id"], author.get("avatar"))
         changed |= self._set("channel_guilds", message.get("channel_id"), message.get("guild_id"))
         for user in message.get("mentions") or []:      # readable <@id> mentions later
             if isinstance(user, dict) and user.get("id"):
-                changed |= self._set("users", str(user["id"]), user.get("global_name") or user.get("username"))
+                nick = (user.get("member") or {}).get("nick") if isinstance(user.get("member"), dict) else ""
+                changed |= self._learn_name(str(user["id"]), nick or user.get("global_name") or user.get("username"),
+                                            certain=bool(nick))
         return changed
+
+    def _learn_name(self, key, name, certain) -> bool:
+        """`certain` names replace a known one; others are only used while none is known."""
+        known = self.user_name(key)
+        if known and known != key and not certain:         # (an ID standing in for a name is no name)
+            return False
+        return self._set("users", key, name)
 
     # ---- REST fallback
     def missing(self, guild_ids=(), channel_ids=(), role_guild_ids=()):

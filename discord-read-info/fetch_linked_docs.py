@@ -124,11 +124,14 @@ def fetch_gemini(url: str, chrome: str) -> str:
             time.sleep(0.5)
         port = port_file.read_text().split()[0]
         for _ in range(30):
-            pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10))
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as resp:
+                pages = json.load(resp)
             page = next((t for t in pages if t["type"] == "page" and "gemini" in t["url"]), None)
             if page:
                 break
             time.sleep(1)
+        if not page:
+            raise RuntimeError("the browser never opened the share page")
         text = asyncio.run(_page_text(page["webSocketDebuggerUrl"]))
     finally:
         proc.terminate()

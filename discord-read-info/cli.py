@@ -42,6 +42,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -180,6 +181,11 @@ def _parse_datetime(s: str | None) -> datetime | None:
     raise SystemExit(f"invalid datetime format: {repr(s)}. Use ISO 8601 or 'YYYY-MM-DD HH:MM[:SS]'")
 
 
+def _error(text: str) -> None:
+    """One JSON object on stderr (quotes and backslashes in `text` stay valid JSON)."""
+    print(json.dumps({"error": text}, ensure_ascii=False), file=sys.stderr)
+
+
 def _emit(msgs: list, out_path: str | None) -> None:
     body = json.dumps(msgs, ensure_ascii=False, indent=2)
     if out_path:
@@ -316,6 +322,9 @@ def _detect_chrome() -> str | None:
     return None
 
 
+CHECKPOINT_SECONDS = 5.0
+
+
 def cmd_fetch(a) -> int:
     import discord_api
     cfg = _load_config()
@@ -324,21 +333,33 @@ def cmd_fetch(a) -> int:
     try:
         token = discord_api.get_token()
     except Exception as e:
-        print(f'{{"error":"get_token failed: {e}"}}', file=sys.stderr)
+        _error(f"get_token failed: {e}")
         return 1
-    def checkpoint(partial_msgs: list) -> None:
-        if not a.out:
+    latest, saved_at = [], None
+
+    def checkpoint(partial_msgs: list, force: bool = False) -> None:
+        """Save progress at most every CHECKPOINT_SECONDS: rewriting everything after every page
+        gets slower with each page of a long fetch. A failure saves the rest (below)."""
+        nonlocal latest, saved_at
+        latest = partial_msgs
+        if not a.out or (not force and saved_at is not None
+                         and time.monotonic() - saved_at < CHECKPOINT_SECONDS):
             return
         tmp_path = f"{a.out}.partial"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(partial_msgs, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, a.out)
+        saved_at = time.monotonic()
 
     try:
         msgs = discord_api.fetch_messages(channel_id, token, cutoff, on_page=checkpoint)
-    except Exception as e:
+    except BaseException as e:             # Ctrl+C too: keep every page fetched so far
+        if latest:
+            checkpoint(latest, force=True)
+        if not isinstance(e, Exception):
+            raise
         suffix = f'; partial data saved to {a.out}' if a.out and os.path.exists(a.out) else ''
-        print(f'{{"error":"fetch failed: {e}{suffix}"}}', file=sys.stderr)
+        _error(f"fetch failed: {e}{suffix}")
         return 1
     if a.author:
         needles = _resolve_author(a.author, cfg)
@@ -358,7 +379,7 @@ def cmd_export_forum(a) -> int:
     try:
         token = discord_api.get_token()
     except Exception as e:
-        print(f'{{"error":"get_token failed: {e}"}}', file=sys.stderr)
+        _error(f"get_token failed: {e}")
         return 1
     try:
         manifest = forum_export.export_forum(
@@ -404,7 +425,7 @@ def cmd_export_history(a) -> int:
     try:
         token = discord_api.get_token()
     except Exception as e:
-        print(f'{{"error":"get_token failed: {e}"}}', file=sys.stderr)
+        _error(f"get_token failed: {e}")
         return 1
     try:
         m = history_export.export_history(
@@ -436,7 +457,7 @@ def cmd_search(a) -> int:
     try:
         token = discord_api.get_token()
     except Exception as e:
-        print(f'{{"error":"get_token failed: {e}"}}', file=sys.stderr)
+        _error(f"get_token failed: {e}")
         return 1
     try:
         msgs = discord_api.search_messages(
@@ -449,7 +470,7 @@ def cmd_search(a) -> int:
             max_results=a.max,
         )
     except Exception as e:
-        print(f'{{"error":"search failed: {e}"}}', file=sys.stderr)
+        _error(f"search failed: {e}")
         return 1
     _emit(msgs, a.out)
     return 0
@@ -482,7 +503,7 @@ def cmd_images(a) -> int:
                 msgs = json.load(f)
             print(f"loaded {len(msgs)} messages from {a.from_json}", file=sys.stderr)
         except Exception as e:
-            print(f'{{"error":"failed to read {a.from_json}: {e}"}}', file=sys.stderr)
+            _error(f"failed to read {a.from_json}: {e}")
             return 1
     else:
         if not a.channel_id:
@@ -494,12 +515,12 @@ def cmd_images(a) -> int:
         try:
             token = discord_api.get_token()
         except Exception as e:
-            print(f'{{"error":"get_token failed: {e}"}}', file=sys.stderr)
+            _error(f"get_token failed: {e}")
             return 1
         try:
             msgs = discord_api.fetch_messages(channel_id, token, cutoff)
         except Exception as e:
-            print(f'{{"error":"fetch failed: {e}"}}', file=sys.stderr)
+            _error(f"fetch failed: {e}")
             return 1
         if a.author:
             cfg = _load_config()
@@ -545,7 +566,7 @@ def cmd_delete(a) -> int:
     try:
         token = discord_api.get_token()
     except Exception as e:
-        print(f'{{"error":"get_token failed: {e}"}}', file=sys.stderr)
+        _error(f"get_token failed: {e}")
         return 1
 
     try:
@@ -553,7 +574,7 @@ def cmd_delete(a) -> int:
         me_id = str(me.get("id"))
         me_name = me.get("username") or me.get("global_name") or me_id
     except Exception as e:
-        print(f'{{"error":"failed to get authenticated user profile: {e}"}}', file=sys.stderr)
+        _error(f"failed to get authenticated user profile: {e}")
         return 1
 
     target_author_id = str(a.author_id) if a.author_id else me_id
@@ -578,7 +599,7 @@ def cmd_delete(a) -> int:
             before_cutoff=before_dt,
         )
     except Exception as e:
-        print(f'{{"error":"fetch failed: {e}"}}', file=sys.stderr)
+        _error(f"fetch failed: {e}")
         return 1
 
     my_msgs = [m for m in msgs if str((m.get("author") or {}).get("id")) == target_author_id]
