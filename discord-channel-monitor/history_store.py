@@ -1,12 +1,12 @@
 """Local, channel-scoped message history (SQLite).
 
 Each successful page is committed with its cursor. A failed request cannot move
-the cursor; old messages remain on disk while the view uses only three sessions.
+the cursor. Messages stay on disk for KEEP_DAYS days; the catch-up covers three sessions.
 """
 import json
 import sqlite3
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 from discord_request_budget import request_slot
@@ -14,6 +14,7 @@ from alert_parser import embed_text
 from trading_days import NY_TZ, recent_trading_days, history_window_start
 
 DISCORD_EPOCH = 1420070400000
+KEEP_DAYS = 10          # must stay longer than three trading sessions (holiday weekends included)
 
 
 def snowflake(dt):
@@ -114,6 +115,13 @@ class HistoryStore:
         db.execute('''INSERT INTO progress(channel, forward) VALUES (?, ?)
                       ON CONFLICT(channel) DO UPDATE SET
                       forward=MAX(COALESCE(forward, 0), excluded.forward)''', (channel, cursor))
+
+    def prune(self, now=None, days=KEEP_DAYS):
+        """Delete messages older than `days` days for good; returns how many. The sync cursors
+        stay, so nothing is downloaded again. The file keeps its size and reuses the space."""
+        cutoff = snowflake((now or datetime.now(timezone.utc)) - timedelta(days=days))
+        with self.connect() as db:
+            return db.execute('DELETE FROM messages WHERE id<?', (cutoff,)).rowcount
 
     def channels(self):
         with self.connect() as db:

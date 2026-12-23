@@ -63,7 +63,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
   - **Ordinary member messages**: the pop-up hides after **3 minutes (180 s) by default**. Up to 3 are shown at once, newest first. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×; it does not affect Favorite pop-ups.
   - **Stacking:** all pop-ups form one column next to the panel (or the edge tab). Favorite pop-ups always come first, and ordinary pop-ups always start below the last Favorite one, with an 8 px gap. Nothing can cover a Favorite pop-up's text or its × button. Whenever a pop-up appears, is replaced, times out or is closed, the column re-stacks with a short slide, leaving no gaps or overlaps.
   - **Glass:** every pop-up is a see-through rounded glass card over your blurred wallpaper, with the Light / Dark theme tint, matching the main panel.
-- The message list shows the newest 300 cards (older ones stay in the local history). Cards are built once; name and language updates only change their text, so the list never flickers into avatar-only cards.
+- The message list shows the newest 300 cards (older ones stay in the local history for 10 days, then they are deleted from this PC automatically; pinned Favorite entries stay). Cards are built once; name and language updates only change their text, so the list never flickers into avatar-only cards.
 
 ### 5. Sound alerts (8 built-in tones, your own sounds, one tone per row)
 - **8 built-in chat-style tones**, all soft and click-free (0.2–0.45 s), synthesized locally by `tools/generate_notify_sounds.py` into `assets/sounds/`:

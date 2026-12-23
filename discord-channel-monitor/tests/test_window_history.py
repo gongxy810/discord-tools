@@ -53,6 +53,7 @@ class TestWindowHistory(unittest.TestCase):
         self.mocks[-1].reset_mock()
         store = self.window.history
         store.visible = lambda channel, *args, **kwargs: HistoryStore.visible(store, channel, NOW, *args, **kwargs)
+        store.prune = lambda: HistoryStore.prune(store, NOW)      # the messages are dated around NOW
         self.window.show_toast_popup = lambda *args, **kwargs: None
 
     def test_halt_survives_scheduler_until_manual_reset(self):

@@ -1,6 +1,7 @@
 import contextlib
 import time
 import shutil
+import sqlite3
 import sys
 import json
 import os
@@ -30,7 +31,7 @@ from app_paths import (BARK_LOG_PATH, CONFIG_PATH, HISTORY_DB_PATH, IMAGE_DIR as
                        adopt_old_files)
 from discord_listener import DiscordGatewayClient, extract_self_user, get_default_discord_token
 from trading_days import recent_trading_days
-from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher
+from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher, snowflake
 from active_hours import DEFAULT_END, DEFAULT_START, ET_PRESETS, parse_hhmm, schedule_text, status_key, toasts_allowed
 from member_watch import is_special_member, normalize_special_members, normalize_special_member_sounds, special_member_sound, watched_members, DEFAULT_SLOT_COUNT, MAX_SLOT_COUNT, normalize_watches, active_watches, match_watch, author_display, color_for_message
 from name_cache import NameCache, discord_json_fetcher
@@ -4339,6 +4340,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         days = recent_trading_days()
         if days != self._visible_days:
             self._visible_days = days
+            self.prune_history()
             self._rebuild_history()
         if self.dc_client is None and not self._monitoring_halted:
             self.start_monitoring()
@@ -4956,6 +4958,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.update_edge_label()
         self.edge_label.show()
         self._changing_geometry = False
+        self.layout_toasts(animate=False)
         self._expand_timer.stop()
         self._collapse_timer.stop()
 
@@ -4989,6 +4992,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._compact = False
         self.update_edge_label()
         self._changing_geometry = False
+        self.layout_toasts(animate=False)        # they sat beside the edge tab, where the panel now is
         self._expand_timer.stop()
         self._collapse_timer.stop()
         self.bring_to_front()
@@ -5261,12 +5265,13 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     RECOVER_PER_CHANNEL = 3      # newest messages checked per Favorite channel after a reconnect
 
     def favorite_watermark(self) -> dict:
-        """Newest stored message id per Favorite channel (channels with none are skipped)."""
+        """Newest stored message id per Favorite channel; with none stored (quiet for longer than
+        the history is kept), the moment of the drop."""
         marks = {}
         for channel_id in self.get_alert_channel_ids():
             newest = self.history.recent(channel_id, 1)
-            if newest:
-                marks[channel_id] = int(newest[-1].get("id") or 0)
+            marks[channel_id] = (int(newest[-1].get("id") or 0) if newest
+                                 else snowflake(datetime.now(timezone.utc)))
         return marks
 
     def recover_missed_favorites(self) -> list:
@@ -5514,6 +5519,13 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._loading_history = False
         self._history_ok = False
 
+    def prune_history(self):
+        """At start and on each new trading day: drop stored messages older than KEEP_DAYS."""
+        try:
+            self.history.prune()
+        except sqlite3.Error as e:           # e.g. busy: the next start tries again
+            print(f"[DiscordChannelMonitor] History clean-up skipped: {e}", file=sys.stderr)
+
     def _stored_messages(self) -> list:
         """[(message, member_hit, group_hit)] of every monitored channel on disk, oldest first."""
         groups, alerts = set(self.get_channel_group_ids()), set(self.get_alert_channel_ids())
@@ -5600,6 +5612,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             return
         self._stop_monitoring()
         self.history.hold_open()
+        self.prune_history()
         self._rebuild_history()
         # Always connected: quiet hours only mute pop-ups (see show_toast_popup).
         self.market_lbl.setText(schedule_text(self.config))
