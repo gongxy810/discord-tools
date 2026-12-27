@@ -80,6 +80,31 @@ class TestWindowHistory(unittest.TestCase):
         self.assertTrue(self.window.recover_btn.isHidden())
         self.assertTrue(self.window.connection_notice.isHidden())
 
+    def test_auth_rejection_survives_settings_and_favorites_without_retry(self):
+        w = self.window
+        w._tray_drop_timer().start()
+        w._connection_status(w._generation, ui.AUTH_REJECTED_STATUS)
+        self.assertFalse(w._tray_drop_timer().isActive())
+        self.assertEqual(w.status_text.text(), "认证失败")
+        self.assertEqual(w.recover_btn.text(), "设置")
+        self.assertIn("4004", w.connection_notice.text())
+        with patch.object(w, "show_settings") as settings:
+            w.recover_btn.click()
+            settings.assert_called_once()
+        with patch.object(ui.SettingsDialog, "exec", return_value=1), \
+                patch.object(ui.SettingsDialog, "get_settings", return_value=dict(w.config, theme="light")):
+            w.show_settings()
+        self.assertTrue(w.add_favorite("1300000000000000001"))
+        w.check_market_status()
+        self.assertTrue(w._monitoring_halted)
+        self.mocks[-1].assert_not_called()
+        with patch.object(ui.SettingsDialog, "exec", return_value=1), \
+                patch.object(ui.SettingsDialog, "get_settings", return_value=dict(w.config, token="offline-new")):
+            w.show_settings()
+        self.mocks[-1].assert_called_once()
+        self.assertFalse(w._monitoring_halted)
+        self.assertFalse(w._auth_rejected)
+
     def test_history_pause_survives_gateway_resume(self):
         self.window._history_guard['reason'] = 'HTTP 429 自动补齐已暂停'
         self.window._loading_history = True

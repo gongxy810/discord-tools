@@ -30,16 +30,16 @@ A lightweight, real-time Discord monitor that floats at the edge of your **Windo
 ## Features
 
 ### 1. Multiple servers & members
-- In Settings, enter "Server ID + members". Add or remove watch rows as needed (8 by default).
+- In Settings, enter "Server ID + members". Add or remove watch rows as needed (12 by default).
 - Each member automatically gets their own card color, so you can tell at a glance who is talking.
 - Cards show the real **server name, server icon, channel name and member avatar**. All times are in **US Eastern Time (ET)**.
 - Messages stay on the panel (and come back after a restart) until you click **Clear**.
-- Member IDs are turned into names automatically: on connect and whenever you save Settings, unknown numeric user IDs are looked up in the background (server member profile first, then the user profile, rate-limited) and cached. The **Member** filter then shows each member's name with an 18px round avatar, even before they post.
+- After connecting, the monitor looks up unknown numeric user IDs in the background and caches the results. It checks the server member profile first, then the user profile if needed. The **Member** filter shows each name with an 18px round avatar. Members added in Settings are looked up after the next successful connection.
 
 ### 2. ⭐ Favorite: pinned signal channels
 
 The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris** (fr).
-- A dedicated area at the top of the panel. Click `+` to add a channel quickly, or set up several rows in Settings (5 by default, up to 15).
+- A dedicated area at the top of the panel. Click `+` to add a channel quickly, or set up several rows in Settings (6 by default, up to 15).
 - **Two levels of folding**:
   - A global switch in the title row, `Collapse | 3 ch. | All`: title only / first 3 channels / every channel.
   - A switch on each channel card, `Collapse / 3 msgs / All`: how many messages to show.
@@ -60,7 +60,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - **Quiet hours**: the connection stays up and new messages are recorded silently on the panel.
 - **Active hours**: new messages also appear in a separate pop-up.
   - **Favorite channels** (Current entry, TRIM, STOP OUT …): the pop-up has a highlight border with a soft inner glow in the current **theme accent colour** (Settings → Accent color; strong-keyword cards use the same highlight) and **never times out**. Once closed out (STOP OUT / ALL OUT / STC) it turns grey. It closes only when you click ×. A newer message from the same channel replaces it in place; different Favorite channels stack below each other.
-  - **Ordinary member messages**: the pop-up hides after **3 minutes (180 s) by default**. Up to 3 are shown at once, newest first. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×; it does not affect Favorite pop-ups.
+  - **Ordinary member messages**: the pop-up hides after **5 minutes by default**. Up to 3 are shown at once, newest first. Settings → "Ordinary pop-up stay" offers 1 / 3 / 5 / 15 minutes, a custom time, or until ×; it does not affect Favorite pop-ups.
   - **Stacking:** all pop-ups form one column next to the panel (or the edge tab). Favorite pop-ups always come first, and ordinary pop-ups always start below the last Favorite one, with an 8 px gap. Nothing can cover a Favorite pop-up's text or its × button. Whenever a pop-up appears, is replaced, times out or is closed, the column re-stacks with a short slide, leaving no gaps or overlaps.
   - **Glass:** every pop-up is a see-through rounded glass card over your blurred wallpaper, with the Light / Dark theme tint, matching the main panel.
 - The message list shows the newest 300 cards (older ones stay in the local history for 10 days, then they are deleted from this PC automatically; pinned Favorite entries stay). Cards are built once; name and language updates only change their text, so the list never flickers into avatar-only cards.
@@ -86,7 +86,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
   - **Defaults:** Favorite channels ring with the global tone; server + member watches are **muted**. A member row saved by an older version without its own tone counts as muted; pick **Default (global)** to hear it again.
   - If a message hits both a Favorite channel and a member watch, the Favorite row decides. A muted member watch never silences a Favorite channel.
   - Each section has its own **Mute All** and **Reset** buttons, right-aligned on the same line as **Number of watches** / **Number of favorites** (both sections are laid out identically). In server + member watches, Reset sets every row to Mute; in Favorite channels, Reset sets every row to Default (global). The buttons only change the dialog; **Save** applies them.
-- **Global settings**: on/off switch, quiet-hours mute (on by default), volume (70% by default) with **Preview**, and the global default tone (picking one plays it once). **Reset** puts all of it back to the defaults and sets Favorite rows to **Default (global)** and member rows to **Mute**.
+- **Global settings**: on/off switch, quiet-hours mute (on by default), volume (63% on a fresh install, 70% after **Reset**) with **Preview**, and the global default tone (picking one plays it once). **Reset** puts all of it back to the defaults and sets Favorite rows to **Default (global)** and member rows to **Mute**.
 - **One-click mute**: the speaker button in the top bar (next to the language button) mutes or unmutes all alert sounds at once; it stays in sync with the switch in Settings.
 - History loaded at startup never rings, and a 1.5-second cooldown makes a burst of messages ring once.
 
@@ -176,6 +176,11 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 
 On first start, click ⚙ **Settings** (top right), enter your token and the servers / members to watch, and save. Monitoring starts right away.
 
+### Gateway errors 4003 and 4004
+
+- **Gateway 4003** means the session was not authenticated. The monitor discards that session and waits before reconnecting.
+- **Gateway 4004** means Discord rejected the credentials. The monitor stops, keeps local history, and displays a **Settings** button. During this run, changes to the theme, channels, or favorites will not resubmit the rejected credentials. If you clear the token and save, the field stays empty on the next launch.
+
 ### Getting your token and IDs
 
 **Turn on Developer Mode**: Discord → User Settings → Advanced → enable "Developer Mode". You can then right-click to "Copy ID":
@@ -191,6 +196,10 @@ On first start, click ⚙ **Settings** (top right), enter your token and the ser
 2. Click any channel in Discord so the page sends a request.
 3. Click a request to `discord.com/api` and find `authorization` under **Request Headers**. Its value is your token.
 
+### Default look on first start
+
+With no local config file, a new download uses `FRESH_INSTALL_SETTINGS` in `ui_window.py`: English, light theme, aurora accent, a 660 × 964 window, 94% opacity, auto-hide on the right edge, 12 member watch rows and 6 Favorite rows. Later changes are saved in `~/.discord_channel_monitor_config.json` on your computer and never enter the repository. You enter the token, the Bark key and the server / channel / member IDs yourself.
+
 ### Run the tests (optional)
 
 ```powershell
@@ -202,7 +211,7 @@ On first start, click ⚙ **Settings** (top right), enter your token and the ser
 
 ## Bark phone push setup
 
-Get alerts on your iPhone through the free [Bark](https://github.com/Finb/Bark) app. Push is **off by default**.
+Get alerts on your iPhone through the free [Bark](https://github.com/Finb/Bark) app. The push switch is on by default, but **nothing is sent until you enter a Bark key**.
 
 ### 1. Prepare
 1. Install **Bark** from the App Store, open it and allow notifications.
@@ -234,7 +243,7 @@ Settings are stored only in `~/.discord_channel_monitor_config.json` on your PC:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `bark_enabled` | `false` | Turns push on or off |
+| `bark_enabled` | `true` (sends nothing without a key) | Turns push on or off |
 | `bark_device_key` | empty | Your Device Key, or a full push URL |
 | `bark_server_url` | `https://api.day.app` | Bark server |
 | `bark_group` | `discord` | Group in Notification Center and the Bark app |
@@ -337,5 +346,5 @@ The preview is drawn on your PC with made-up messages. It sends and downloads no
   - Config file: `~/.discord_channel_monitor_config.json`
   - Message history, avatar and image caches, imported sounds: `~/.local/state/discord-channel-monitor/`
   - Files under the older names (`~/.legacy_tape_monitor_config.json`, `~/.local/state/legacy-tape-monitor/`) are moved here automatically at the next start.
-- **Bark push is the one exception and is off by default.** When you turn it on, the short summary of each pushed alert, its Discord message link and the speaker's avatar link go to the Bark server you choose, and from there to Apple's push service.
+- **Bark push is the one exception, and it only works after you enter a Bark key.** Once it is active, the short summary of each pushed alert, its Discord message link and the speaker's avatar link go to the Bark server you choose, and from there to Apple's push service.
 - The tool only reads messages; it never sends anything for you. Using a user token is automation; judge the risk under Discord's Terms of Service yourself.

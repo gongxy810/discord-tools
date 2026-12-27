@@ -11,7 +11,7 @@ from PyQt6.QtGui import QColor, QImage
 from PyQt6.QtWidgets import QApplication
 
 import ui_window as ui
-from name_cache import NameCache
+from name_cache import NameCache, discord_json_fetcher
 
 UID = "500000000000000001"
 UID2 = "500000000000000002"
@@ -84,6 +84,17 @@ class TestResolveUser(unittest.TestCase):
         self.assertFalse(self.names.resolve_user(GUILD, UID, api))
         self.assertEqual(self.names.user_name(UID), "")
         self.assertEqual(self.names.missing_users([(GUILD, UID)]), [])
+
+    def test_cancelled_names_never_send_or_block_the_next_session(self):
+        fetch = discord_json_fetcher("offline", cancelled=lambda: True)
+        users = self.names.missing_users([(GUILD, UID)])
+        guilds = self.names.missing([GUILD])
+        with patch("requests.get") as get:
+            self.assertFalse(self.names.resolve_user(GUILD, UID, fetch))
+            self.assertFalse(self.names.resolve("guilds", GUILD, fetch))
+            get.assert_not_called()
+        self.assertEqual(self.names.missing_users([(GUILD, UID)]), users)
+        self.assertEqual(self.names.missing([GUILD]), guilds)
 
     def test_exception_counts_as_failure(self):
         def boom(path):
@@ -204,7 +215,7 @@ class TestAutoResolveMembers(WindowCase):
         self.assertFalse([p for p in api.paths if "/members/" in p or p.startswith("/users/")])
         self.assertEqual([t for t, _ in self.combo_items(w.member_filter_combo)][1:], ["alice", "bob"])
 
-    def test_saving_settings_resolves_newly_added_member(self):
+    def test_saved_members_are_resolved_only_after_connection(self):
         api = FakeDiscord(members={(GUILD, UID2): {"user": {"id": UID2, "username": "new_guy",
                                                                "global_name": "New Guy", "avatar": "n"}}})
         w = self.make_window(api)
@@ -214,6 +225,9 @@ class TestAutoResolveMembers(WindowCase):
                 patch.object(ui.DiscordGatewayClient, "return_value", Mock()):
             w._names_executor = Mock(submit=lambda fn: fn())
             w.show_settings()
+            self.assertEqual(api.paths, [])
+            with patch.object(w._history_executor, "submit"):
+                w._connection_status(w._generation, "🟢 已连接")
         self.assertIn(f"/guilds/{GUILD}/members/{UID2}", api.paths)
         self.assertIn(("New Guy", UID2), self.combo_items(w.member_filter_combo))
 

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from app_paths import NAMES_PATH
+from discord_request_budget import RequestCancelled, request_slot
 FAILED_RETRY_SECONDS = 6 * 3600
 
 
@@ -278,6 +279,8 @@ class NameCache:
             if changed:
                 self.save()
             return changed
+        except RequestCancelled:
+            return False  # release the reservation without caching a six-hour lookup failure
         except Exception:
             self._failed[("users", key)] = time.time()
             return False
@@ -314,6 +317,8 @@ class NameCache:
             elif changed:
                 self.save()
             return changed
+        except RequestCancelled:
+            return False
         except Exception:
             self._failed[(kind, key)] = time.time()
             return False
@@ -322,13 +327,14 @@ class NameCache:
                 self._pending.discard((kind, key))
 
 
-def discord_json_fetcher(token):
+def discord_json_fetcher(token, cancelled=lambda: False):
     """GET https://discord.com/api/v9{path} under the shared request budget (3s spacing, 429-aware)."""
     import requests
-    from discord_request_budget import request_slot
 
     def fetch(path):
-        with request_slot() as cooldown:
+        with request_slot(cancelled=cancelled) as cooldown:
+            if cancelled():
+                raise RequestCancelled('Discord request cancelled')
             response = requests.get(f"https://discord.com/api/v9{path}",
                                     headers={"Authorization": token}, timeout=15)
             if response.status_code == 429:

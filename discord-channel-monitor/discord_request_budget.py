@@ -35,14 +35,20 @@ STATE = Path.home() / '.local/state/discord-cli/request-budget.json'
 INTERVAL = 3.0
 
 
+class RequestCancelled(RuntimeError):
+    """The caller stopped waiting before a Discord request could be sent."""
+
+
 @contextlib.contextmanager
 def request_slot(cancelled=lambda: False):
+    if cancelled():
+        raise RequestCancelled('Discord request cancelled')
     STATE.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(STATE) + '.lock', os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, 'a') as lock:
         while True:
             if cancelled():
-                raise RuntimeError('History sync cancelled')
+                raise RequestCancelled('Discord request cancelled')
             try:
                 _try_lock(lock)
                 break
@@ -56,7 +62,7 @@ def request_slot(cancelled=lambda: False):
             raise RuntimeError('Discord request budget is invalid; stop and inspect locally')
         while time.time() < deadline:
             if cancelled():
-                raise RuntimeError('History sync cancelled')
+                raise RequestCancelled('Discord request cancelled')
             time.sleep(min(0.2, max(0, deadline - time.time())))
         next_request = time.time() + INTERVAL
         def cooldown(seconds):

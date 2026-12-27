@@ -1,6 +1,7 @@
 import json
 import os
 import asyncio
+import platform
 import threading
 import random
 from contextlib import suppress
@@ -8,6 +9,8 @@ from typing import Callable, Optional, List, Union
 import websockets
 from connection_diagnostics import record_status, record_event, exception_reason
 from alert_parser import embed_text
+
+AUTH_REJECTED_STATUS = "🔴 已停止自动监听。Discord 拒绝了当前凭据（Gateway 4004）。请检查设置。"
 
 def get_default_discord_token() -> str:
     """尝试自动从系统已缓存的 discord-cli token 中读取可用凭据"""
@@ -204,11 +207,11 @@ class DiscordGatewayClient:
                                 "token": self.token,
                                 "capabilities": 8189,
                                 "properties": {
-                                    "os": "Mac OS X",
+                                    "os": "Windows",
                                     "browser": "Discord Client",
                                     "release_channel": "stable",
                                     "client_version": "1.0.9168",
-                                    "os_version": "23.6.0",
+                                    "os_version": platform.version(),    # e.g. 10.0.26100
                                     "os_arch": "x64"
                                 },
                                 "presence": {
@@ -318,26 +321,41 @@ class DiscordGatewayClient:
                     self.is_running = False
                     self._notify_status(f"🔴 已停止自动监听：Gateway HTTP {http_status}，请检查后在设置中保存以重试")
                     return
-                if code in (4004, 4008, 4010, 4011, 4012, 4013, 4014):
+                if code == 4004:
+                    self.session_id = self.seq = self.resume_url = None
+                    self.is_running = False
+                    age = None if ready_at is None else asyncio.get_running_loop().time() - ready_at
+                    self._record_drop({"reason": "authentication_failed", "close_code": code},
+                                      age, self.reconnect_count + 1)
+                    self._notify_status(AUTH_REJECTED_STATUS)
+                    return
+                if code in (4008, 4010, 4011, 4012, 4013, 4014):
                     self._notify_status(f"🔴 已停止自动监听：Gateway {code}，请检查后在设置中保存以重试")
                     self.is_running = False
                     return
-                if code in (4007, 4009):
+                if code in (4003, 4007, 4009):
+                    # A rejected session cannot be resumed, even if READY was just received.
                     self.session_id = self.seq = self.resume_url = None
-                    self._notify_status("🟡 会话失效，重新连接中")
+                    if code == 4003:
+                        info = {"reason": "not_authenticated", "close_code": code}
+                        self._notify_status("🟡 当前会话未通过认证（Gateway 4003），已断开")
+                    else:
+                        self._notify_status("🟡 会话失效，重新连接中")
 
                 reason = exception_reason(e)
                 if info.get("reason") == "server_closed":
                     info = {"reason": "connect_failed" if ready_at is None and "Closed" not in type(e).__name__
                             else "connection_closed", "error": reason}
-                info.update({k: v for k, v in self._close_info(e).items() if v is not None})
+                if code != 4003:  # keep only the numeric code for authentication errors
+                    info.update({k: v for k, v in self._close_info(e).items() if v is not None})
 
             now = asyncio.get_running_loop().time()
             session_age = None if ready_at is None else now - ready_at
             self._record_drop(info, session_age, self.reconnect_count + 1)
             if not self.is_running or not self.should_connect():
                 return
-            if session_age is not None and session_age >= self.QUICK_RESUME_AFTER_SECONDS:
+            if (session_age is not None and session_age >= self.QUICK_RESUME_AFTER_SECONDS
+                    and info.get("close_code") != 4003):
                 # A working session ended (OP 7 / OP 9 / heartbeat / network blip): come back at
                 # once. Discord asks for a 1-5 s random wait after OP 9.
                 self.reconnect_count = 0

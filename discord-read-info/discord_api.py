@@ -319,7 +319,7 @@ def _headers(token: str) -> dict:
     return {
         "Authorization": token,
         "User-Agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko)"
         ),
         "Content-Type": "application/json",
@@ -569,7 +569,7 @@ def download_attachments(
             url = att.get("proxy_url") or att["url"]
             req = urllib.request.Request(url, headers={
                 "User-Agent": (
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko)"
                 ),
             })

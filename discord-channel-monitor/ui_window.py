@@ -29,7 +29,7 @@ from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPaint
 
 from app_paths import (BARK_LOG_PATH, CONFIG_PATH, HISTORY_DB_PATH, IMAGE_DIR as IMAGE_CACHE_DIR, NAMES_PATH,
                        adopt_old_files)
-from discord_listener import DiscordGatewayClient, extract_self_user, get_default_discord_token
+from discord_listener import AUTH_REJECTED_STATUS, DiscordGatewayClient, extract_self_user, get_default_discord_token
 from trading_days import recent_trading_days
 from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher, snowflake
 from active_hours import DEFAULT_END, DEFAULT_START, ET_PRESETS, parse_hhmm, schedule_text, status_key, toasts_allowed
@@ -256,10 +256,36 @@ def format_card_timestamps(ts_val) -> dict:
         "et_zone": ny_dt.strftime("%Z"),
     }
 
+# The look of a fresh install: the owner's own settings, so every new download starts the same.
+# Never put a token, a key, a Discord ID or a screen position here: the repository is public.
+FRESH_INSTALL_SETTINGS = {
+    "language": "en",
+    "theme": "light",
+    "accent": "aurora",
+    "app_icon": "b_dark_titanium",
+    "opacity": 0.94,
+    "bg_overlay": 56,
+    "window_width": 660,
+    "window_height": 964,
+    "settings_width": 900,
+    "settings_height": 630,
+    "dock_edge": "right",
+    "auto_hide": True,
+    "fixed_expanded": False,
+    "watch_slots": 12,
+    "favorite_slots": 6,
+    "favorite_section_mode": "three",
+    "toast_duration": 5,
+    "active_hours_enabled": False,
+    "sound_choice": "wechat_elegant",
+    "sound_volume": 63,
+    "bark_enabled": True,        # sends nothing until a Bark key is entered
+}
+
+
 def load_config() -> dict:
-    default_token = get_default_discord_token()
     cfg = {
-        "token": default_token,
+        "token": "",
         "channel_id": "",
         "channel_ids": "",
         "filter_keyword": "",
@@ -301,6 +327,9 @@ def load_config() -> dict:
         "window_width": DEFAULT_WINDOW_SIZE[0],
         "window_height": DEFAULT_WINDOW_SIZE[1]
     }
+    if not os.path.exists(CONFIG_PATH):
+        cfg.update(FRESH_INSTALL_SETTINGS)
+        cfg["member_watches"] = normalize_watches([], cfg["watch_slots"])
     if os.path.exists(CONFIG_PATH):
         try:
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -328,12 +357,15 @@ def load_config() -> dict:
                 # Old single-line "期权 Alert 频道 ID" setting becomes favourite channels.
                 cfg["favorite_channels"] = normalize_favorites(cfg.get("favorite_channels"),
                                                                user_cfg.get("alert_channel_ids", ""))
-                if not cfg.get("token") and default_token:
-                    cfg["token"] = default_token
+                # An explicitly cleared credential must stay empty on the next launch.
+                if "token" not in user_cfg:
+                    cfg["token"] = get_default_discord_token()
         except Exception:
             # Defaults are used and the next save replaces the file: keep the unreadable one.
             with contextlib.suppress(OSError):
                 shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".broken")
+    else:
+        cfg["token"] = get_default_discord_token()
     return cfg
 
 def save_config(cfg: dict):
@@ -3854,6 +3886,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._loading_history = False
         self._history_ok = False
         self._monitoring_halted = False
+        self._auth_rejected = False
         self._history_guard = {"reason": ""}
         self._pending_messages = []
         self._visible_days = recent_trading_days()
@@ -4046,7 +4079,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.recover_btn = QPushButton(tr("recover.button"))
         self.recover_btn.setToolTip(tr("recover.tip"))
         self.recover_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.recover_btn.clicked.connect(lambda: self.start_monitoring(reset_safety=True))
+        self.recover_btn.clicked.connect(self._recover_monitoring)
         self.recover_btn.hide()
         card_layout.addWidget(self.recover_btn)
 
@@ -4295,8 +4328,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.update_sound_button()
         self.lang_btn.setText(SHORT_NAMES[language()])
         self.lang_btn.update()
-        self.recover_btn.setText(tr("recover.button"))
-        self.recover_btn.setToolTip(tr("recover.tip"))
+        self._update_recovery_action()
         for lbl in self.filter_labels:
             lbl.setText(tr(lbl.property("i18n_key")))
         self.search_input.setPlaceholderText(tr("filter.search_ph"))
@@ -4330,6 +4362,16 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._notice_raw, self._notice_key = raw or "", key
         self.connection_notice.setText(tr(key) if key else translate_status(self._notice_raw))
 
+    def _update_recovery_action(self):
+        self.recover_btn.setText(tr("tip.settings" if self._auth_rejected else "recover.button"))
+        self.recover_btn.setToolTip(tr("tip.settings" if self._auth_rejected else "recover.tip"))
+
+    def _recover_monitoring(self):
+        if self._auth_rejected:
+            self.show_settings()
+        else:
+            self.start_monitoring(reset_safety=True)
+
     def bring_to_front(self):
         """WindowStaysOnTopHint keeps it above normal windows; this re-raises it."""
         QTimer.singleShot(20, lambda: (self.raise_(), self.activateWindow(), self.raise_toasts()) if self.isVisible() else None)
@@ -4358,13 +4400,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._set_notice(text if halted or waiting else '')
             self.connection_notice.setStyleSheet('color: #F43F5E; font-size: 11px; background: transparent;')
         self.connection_notice.setVisible(halted or waiting or dropped)
+        self._update_recovery_action()
         self.recover_btn.setVisible(halted)
         self._status_tip_raw = text
         self.status_dot.setToolTip(translate_status(text))
         self.status_text.setToolTip(translate_status(text))
         if "已停止" in text:
             self._set_status_color("#F43F5E")
-            self._set_status_key("status.halted")
+            self._set_status_key("status.auth_rejected" if self._auth_rejected else "status.halted")
             self.status_text.setStyleSheet("color: #F43F5E; font-size: 10px; font-weight: 600;")
         elif "🟢" in text or "已连接" in text or "实时监控中" in text:
             self._set_status_color("#10B981")
@@ -4763,6 +4806,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 save_config(self.config)
         if accepted:
             new_cfg = dlg.get_settings()
+            if "token" in new_cfg and new_cfg["token"].strip() != (self.config.get("token") or "").strip():
+                self._auth_rejected = False
             icon_changed = new_cfg.get("app_icon") != self.config.get("app_icon", DEFAULT_ICON)
             self.config.update(new_cfg)
             save_config(self.config)
@@ -5605,6 +5650,11 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.persist_favorites()
 
     def start_monitoring(self, reset_safety=False):
+        if self._auth_rejected:
+            # Saving a theme or editing favorites must not resubmit a rejected credential.
+            if reset_safety:
+                self._rebuild_history()
+            return
         if reset_safety:
             self._monitoring_halted = False
             self._history_guard = {"reason": ""}
@@ -5635,7 +5685,6 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             on_status_callback=lambda st: self.bridge.connection_status.emit(generation, st),
             on_event_callback=self._gateway_event)
         self.dc_client.start()
-        self._request_visible_names()
 
     def _connection_status(self, generation, text):
         if self._closing or generation != self._generation:
@@ -5649,6 +5698,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._tray_drop_timer().start()
         if '已停止自动监听' in text:
             self._monitoring_halted = True
+            self._auth_rejected = text == AUTH_REJECTED_STATUS
+            self._tray_drop_timer().stop()
             self._stop_monitoring()
             self._rebuild_history()
             self.update_status(text)
@@ -5781,13 +5832,18 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         (guild_id, user_id) pairs: /guilds/{g}/members/{u}, falling back to /users/{u};
         role_guild_ids: servers whose role list is needed for <@&role> mentions."""
         token = self.config.get("token", "")
-        if not token or self.dc_client is None or self._closing:
+        if not token or self.dc_client is None or self._closing or not self._connected:
             return
         todo = self.names.missing(guild_ids, channel_ids, role_guild_ids)
         todo_users = self.names.missing_users(users)
         if not todo and not todo_users:
             return
-        fetch = discord_json_fetcher(token)
+        generation = self._generation
+
+        def cancelled():
+            return self._closing or generation != self._generation or not self._connected
+
+        fetch = discord_json_fetcher(token, cancelled=cancelled)
 
         def work():
             changed = False
