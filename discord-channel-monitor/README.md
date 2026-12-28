@@ -112,10 +112,10 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - **Remembers where you left it**: the panel reopens at its last position and size (Settings → *Remember last window position & size*, on by default). The small edge tab or a minimised window never overwrites the saved size, and if that position was on a monitor that is no longer connected, the panel opens centred on the main screen instead. Turn the switch off to always start at the default size in the centre.
 
 ### 7. Windows 11 glass UI & personalization
-- Floating glass: the header, filters and every message card are separate 20px rounded pills with clear gaps, each showing the blurred desktop wallpaper behind it (other windows behind a pill are not blurred).
-- **One glass, day and night**: light and dark mode share the same layers, a translucent tint and a 1px specular rim. Right-click the sun / moon button to follow the Windows theme.
-  - Dark: smoked glass (about 55% opaque) with bright `#F1F5F9` text.
-  - Light: a pale tint (`#F8FAFC`, about 50% opaque) with crisp dark text.
+- Floating glass, like iPhone notifications: the header, filters and every message card are separate 20px rounded pills of lightly blurred wallpaper; between them the desktop wallpaper shows sharp (other windows behind the panel are not visible).
+- **One glass, day and night**: light and dark mode share the same layers, a barely visible veil (under 10%) and a 1px specular rim. Right-click the sun / moon button to follow the Windows theme.
+  - Dark: clear glass with bright `#F1F5F9` text over the dimmed wallpaper.
+  - Light: clear glass with crisp dark text; the wallpaper keeps its own colours, only very dark parts are lifted.
   - Buttons and filters are faint glass with a 1px edge, slightly brighter on hover. Message and ⭐ Favorite cards are quiet glass that brightens slightly under the mouse. Current entry, TRIM, STOP OUT and member colours are tinted glass with a clear 1px border.
 - **Instant theme switch**: switching between light and dark only recolours what is on screen; message cards are never rebuilt, so it stays smooth with hundreds of messages.
 - 6 accent colors.

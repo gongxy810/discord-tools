@@ -2330,14 +2330,11 @@ class GlassBackgroundCard(QFrame):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = self.RADIUS
         if win_glass.is_floating(self):
-            # One shared outer plate: the wallpaper stays visible through a sheer veil and a
-            # rim, and the pills sit inside it. (It also keeps the mouse for drag / resize.)
+            # One shared outer plate: the wallpaper itself, sharp, so the gaps look see-through and
+            # the pills lie on it as glass. (It also keeps the mouse for drag / resize.)
             path = QPainterPath()
             path.addRoundedRect(rect, radius, radius)
-            wallpaper.paint(painter, self, path, self.theme)
-            veil = QColor(glass_layers(self.theme)["base"])
-            veil.setAlphaF(0.16 if self.theme != "light" else 0.22)
-            painter.fillPath(path, veil)
+            wallpaper.paint(painter, self, path, self.theme, blur=False)
             paint_rim(painter, rect, radius)
             painter.end()
             return

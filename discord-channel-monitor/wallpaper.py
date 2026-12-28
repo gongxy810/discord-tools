@@ -15,12 +15,14 @@ from itertools import accumulate
 from PyQt6.QtCore import QPointF, QRect, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 
-SHRINK = 12                  # blur on a 1/12 copy: cheap, and soft when scaled back up
-BLUR_RADIUS, BLUR_PASSES = 2, 3
-# out = in * gain + lift, per theme: keeps white text (dark) / dark text (light) readable
-# under a very sheer tint while the wallpaper's hues still come through.
-LEVELS = {"dark": (0.72, 0.0), "light": (0.62, 95.0)}
-SATURATION = 1.35
+SHRINK = 8                   # blur on a 1/8 copy: cheap, and soft when scaled back up
+BLUR_RADIUS, BLUR_PASSES = 1, 3
+# Wallpaper channel value 0-255 -> value behind the glass, so the text stays readable. Light only
+# lifts what is too dark for dark text; the rest keeps the wallpaper's own colour. Dark dims the
+# whole picture for white text, like iOS does behind notifications, so colours and detail stay.
+LIGHT_FLOOR, DARK_CEILING = 118, 100
+TONE = {"light": bytes(round(min(255.0, (v ** 6 + LIGHT_FLOOR ** 6) ** (1 / 6))) for v in range(256)),
+        "dark": bytes(round(DARK_CEILING * (v / 255) ** 0.8) for v in range(256))}
 POSITIONS = ("center", "tile", "stretch", "fit", "fill", "span")
 
 
@@ -126,38 +128,34 @@ def _box_blur(channel, width, height, radius):
             channel[start:stop:step] = bytes((sums[i + size] - sums[i]) // size for i in range(count))
 
 
-def soften(image: QImage, theme: str) -> QImage:
-    """Blur a small RGB image, then adjust saturation and brightness for the theme."""
+def soften(image: QImage, theme: str, blur=True) -> QImage:
+    """Blur a small RGB image (`blur`), then keep its brightness readable for the theme."""
     image = image.convertToFormat(QImage.Format.Format_RGB32)
     w, h = image.width(), image.height()
     bits = image.constBits()
     bits.setsize(image.sizeInBytes())
     data = bytearray(bits)                                      # B, G, R, x per pixel
-    planes = [bytearray(data[i::4]) for i in range(3)]
-    for plane in planes:
-        for _ in range(BLUR_PASSES):
-            _box_blur(plane, w, h, BLUR_RADIUS)
-    gain, lift = LEVELS["light" if theme == "light" else "dark"]
-    blue, green, red = planes
-    for i in range(w * h):
-        b, g, r = blue[i], green[i], red[i]
-        grey = (r * 30 + g * 59 + b * 11) / 100
-        for offset, value in ((0, b), (1, g), (2, r)):
-            value = grey + (value - grey) * SATURATION
-            data[4 * i + offset] = int(min(255.0, max(0.0, value)) * gain + lift)
+    if blur:
+        for i in range(3):
+            plane = data[i::4]
+            for _ in range(BLUR_PASSES):
+                _box_blur(plane, w, h, BLUR_RADIUS)
+            data[i::4] = plane
+    data = data.translate(TONE["light" if theme == "light" else "dark"])
+    data[3::4] = b"\xff" * (w * h)                             # the unused byte must stay opaque
     return QImage(bytes(data), w, h, 4 * w, QImage.Format.Format_RGB32).copy()
 
 
-def compose(source: QImage, position: str, color, monitor, desktop) -> QImage:
-    """What `monitor` shows of the wallpaper, at 1/SHRINK size."""
+def compose(source: QImage, position: str, color, monitor, desktop, shrink=SHRINK) -> QImage:
+    """What `monitor` shows of the wallpaper, at 1/shrink size."""
     left, top, right, bottom = monitor
-    canvas = QImage(max(1, (right - left) // SHRINK), max(1, (bottom - top) // SHRINK), QImage.Format.Format_RGB32)
+    canvas = QImage(max(1, (right - left) // shrink), max(1, (bottom - top) // shrink), QImage.Format.Format_RGB32)
     canvas.fill(QColor(*color))
     if source.isNull():
         return canvas
     painter = QPainter(canvas)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    painter.scale(1 / SHRINK, 1 / SHRINK)
+    painter.scale(1 / shrink, 1 / shrink)
     area = desktop if position == "span" else monitor
     aw, ah = area[2] - area[0], area[3] - area[1]
     ox, oy = area[0] - left, area[1] - top
@@ -174,20 +172,20 @@ def compose(source: QImage, position: str, color, monitor, desktop) -> QImage:
         else:
             scale = (min if position == "fit" else max)(aw / sw, ah / sh)
             w, h = sw * scale, sh * scale
-        smooth = source.scaled(max(1, int(w) // SHRINK), max(1, int(h) // SHRINK),
+        smooth = source.scaled(max(1, int(w) // shrink), max(1, int(h) // shrink),
                                Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
         painter.drawImage(QRectF(ox + (aw - w) / 2, oy + (ah - h) / 2, w, h), smooth)
     painter.end()
     return canvas
 
 
-def _blurred(entry, desktop, theme) -> QImage:
+def _layer(entry, desktop, theme, blur) -> QImage:
     monitor, path, position, color = entry
     try:
         stamp = os.path.getmtime(path)
     except OSError:
         stamp = 0
-    key = (monitor, path, stamp, position, color, desktop, theme)
+    key = (monitor, path, stamp, position, color, desktop, theme, blur)
     if key not in _cache:
         source = QImage(path)
         if source.isNull():   # a format Qt cannot read: Windows keeps a JPEG copy
@@ -195,7 +193,8 @@ def _blurred(entry, desktop, theme) -> QImage:
                                          "Themes", "TranscodedWallpaper"))
         if len(_cache) >= 12:
             _cache.clear()
-        _cache[key] = soften(compose(source, position, color, monitor, desktop), theme)
+        shrink = SHRINK if blur else 2 if monitor[2] - monitor[0] > 2560 else 1      # 4K: half size is sharp enough
+        _cache[key] = soften(compose(source, position, color, monitor, desktop, shrink), theme, blur)
     return _cache[key]
 
 
@@ -210,8 +209,8 @@ def physical_rect(widget) -> QRect:
                  round(widget.width() * ratio), round(widget.height() * ratio))
 
 
-def paint(painter: QPainter, widget, path, theme: str) -> bool:
-    """Fill `path` (widget coordinates) with the blurred wallpaper behind the widget."""
+def paint(painter: QPainter, widget, path, theme: str, blur=True) -> bool:
+    """Fill `path` (widget coordinates) with the wallpaper behind the widget, blurred or sharp."""
     entries = monitors()
     if not entries:
         return False
@@ -230,7 +229,7 @@ def paint(painter: QPainter, widget, path, theme: str) -> bool:
         part = own.intersected(QRect(left, top, right - left, bottom - top))
         if part.isEmpty():
             continue
-        image = _blurred(entry, desktop, theme)
+        image = _layer(entry, desktop, theme, blur)
         kx, ky = image.width() / (right - left), image.height() / (bottom - top)
         painter.drawImage(QRectF((part.x() - own.x()) * sx, (part.y() - own.y()) * sy,
                                  part.width() * sx, part.height() * sy), image,

@@ -110,7 +110,7 @@ PALETTE = {
         "shadow": QColor(0, 0, 0, 150), "glyph": QColor("#F1F5F9"),
     },
     "light": {
-        "text": "#0B1220", "muted": "#334155", "subtle": "#475569",
+        "text": "#0B1220", "muted": "#0F172A", "subtle": "#1E293B",
         "control": "rgba(255, 255, 255, 0.60)", "control_hover": "rgba(255, 255, 255, 0.88)",
         "control_border": "rgba(15, 23, 42, 0.10)",
         "popup": "#FFFFFF", "dialog": "#F8FAFC", "input": "rgba(255, 255, 255, 0.75)",
@@ -218,14 +218,15 @@ def app_icon() -> QIcon:
 
 
 # ---------------------------------------------------------------- glass painting
-# iOS notification glass: blurred wallpaper (wallpaper.py), a translucent tint and a 1px
+# iOS notification glass: blurred wallpaper (wallpaper.py), a sheer tint and a 1px
 # specular rim, bright top-left and fading bottom-right. Light = the same glass by day.
 RADIUS = 20.0                                   # floating cards and windows
 INNER_RADIUS = 14.0                             # rows nested inside a card
 GLASS_LAYERS = {
     "dark": {
         "base": QColor(18, 20, 26),
-        "window_alpha": {True: 0.55, False: 0.97},      # over the blurred wallpaper / without it
+        "window_fill": {True: QColor(255, 255, 255, 18),   # over the blurred wallpaper: 0.07
+                        False: QColor(18, 20, 26, 247)},   # without it: 0.97
         "hairline": QColor(255, 255, 255, 26),          # 0.10, outermost edge
         "card": QColor(255, 255, 255, 12),              # 0.045
         "card_hover": QColor(255, 255, 255, 20),        # 0.08
@@ -237,7 +238,7 @@ GLASS_LAYERS = {
     },
     "light": {
         "base": QColor(248, 250, 252),                  # #F8FAFC
-        "window_alpha": {True: 0.50, False: 0.97},
+        "window_fill": {True: QColor(255, 255, 255, 20), False: QColor(248, 250, 252, 247)},
         "hairline": QColor(15, 23, 42, 26),             # 0.10
         "card": QColor(255, 255, 255, 140),             # 0.55
         "card_hover": QColor(255, 255, 255, 200),       # 0.78
@@ -275,7 +276,7 @@ def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint
                 blurred: bool = False, surface="window", hover=False, widget=None):
     """One glass layer. surface="window": a floating piece of glass; `blurred` = the wallpaper
     is drawn behind it (needs `widget`, to know where it is on the desktop), so the tint stays
-    translucent. "card": a sub-card (faint veil, brighter on hover, 1px border). `tint` colours it."""
+    sheer. "card": a sub-card (faint veil, brighter on hover, 1px border). `tint` colours it."""
     g = glass_layers(theme)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -285,7 +286,7 @@ def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint
     if floating and widget is not None:
         wallpaper.paint(painter, widget, path, theme)
     if surface == "window":
-        painter.fillPath(path, _alpha(g["base"], g["window_alpha"][bool(blurred)]))
+        painter.fillPath(path, g["window_fill"][bool(blurred)])
         if hover:
             painter.fillPath(path, g["card"] if theme != "light" else QColor(255, 255, 255, 30))
         if tint is not None:

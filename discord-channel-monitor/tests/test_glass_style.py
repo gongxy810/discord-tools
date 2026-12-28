@@ -39,10 +39,26 @@ def px(image, x, y):
 
 class TestWindowTint(unittest.TestCase):
     def test_tint_over_the_wallpaper(self):
-        dark = glass.GLASS_LAYERS["dark"]["window_alpha"][True]
-        light = glass.GLASS_LAYERS["light"]["window_alpha"][True]
-        self.assertTrue(0.45 <= dark <= 0.70)           # solid enough to read, still glass
-        self.assertTrue(0.40 <= light <= 0.70)
+        for theme in THEMES:
+            fill = glass.GLASS_LAYERS[theme]["window_fill"]
+            self.assertLessEqual(fill[True].alphaF(), 0.10, theme)      # the wallpaper's colours show through
+            self.assertGreaterEqual(fill[False].alphaF(), 0.95, theme)  # nothing to show: solid
+
+    def test_text_is_readable_on_any_wallpaper(self):
+        def luminance(rgb):
+            parts = [v / 255 / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in rgb]
+            return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+        for theme, worst in (("dark", 255), ("light", 0)):       # white behind white text, black behind black
+            image = QImage(12, 12, QImage.Format.Format_RGB32)
+            image.fill(QColor(worst, worst, worst))
+            behind = px(wallpaper.soften(image, theme), 6, 6).red()
+            fill = glass.GLASS_LAYERS[theme]["window_fill"][True]
+            alpha = fill.alphaF()
+            glass_rgb = [behind * (1 - alpha) + c * alpha for c in fill.getRgb()[:3]]
+            text = luminance(QColor(glass.pal(theme)["text"]).getRgb()[:3])
+            low, high = sorted((luminance(glass_rgb), text))
+            self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5, theme)
 
     def test_no_wallpaper_glass_offscreen(self):
         app = QApplication.instance() or QApplication([])  # noqa: F841 - keep a reference
@@ -62,6 +78,27 @@ class TestWallpaperSoftening(unittest.TestCase):
         self.assertTrue(0 < px(dark, 20, 10).red() < px(dark, 39, 10).red())   # the hard edge is soft
         self.assertLessEqual(px(dark, 39, 10).red(), 190)                        # white text stays readable
         self.assertGreaterEqual(px(light, 0, 10).red(), 90)                     # dark text stays readable
+
+    def test_light_keeps_the_wallpapers_own_brightness(self):
+        for value in (150, 180, 210, 240):                      # only darker parts are lifted
+            image = QImage(12, 12, QImage.Format.Format_RGB32)
+            image.fill(QColor(value, value, value))
+            shown = px(wallpaper.soften(image, "light"), 6, 6).red()
+            self.assertLessEqual(abs(shown - value), 8, value)
+
+    def test_sharp_layer_keeps_edges_and_stays_opaque(self):
+        image = QImage(40, 20, QImage.Format.Format_RGB32)
+        image.fill(QColor(20, 20, 20))
+        for y in range(20):
+            for x in range(20, 40):
+                image.setPixelColor(x, y, QColor(255, 255, 255))
+        for theme in THEMES:
+            sharp = wallpaper.soften(image, theme, blur=False)
+            self.assertEqual(px(sharp, 0, 10).name(), px(sharp, 19, 10).name(), theme)     # no blur at the edge
+            self.assertEqual(px(sharp, 20, 10).name(), px(sharp, 39, 10).name(), theme)
+            bits = sharp.constBits()
+            bits.setsize(sharp.sizeInBytes())
+            self.assertEqual(bytes(bits)[3::4], b"\xff" * 800, theme)
 
     def test_placement_fills_the_monitor(self):
         source = QImage(64, 64, QImage.Format.Format_RGB32)
