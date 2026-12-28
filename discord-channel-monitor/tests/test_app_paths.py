@@ -1,4 +1,4 @@
-"""Data and settings move from the old "Legacy" names to the new ones, losing nothing."""
+"""Data and settings move from the old names to the new ones, losing nothing."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +34,17 @@ class TestAdoptOldFiles(unittest.TestCase):
         self.assertEqual(self.names(self.root), ["new", "new.json"])
         self.assertEqual(self.names(self.new), ["history.sqlite3", "history.sqlite3-wal", "images", "names.json"])
         self.assertEqual((self.root / "new.json").read_text(), "settings")
+
+    def test_finds_an_install_under_any_former_name(self):
+        self.assertEqual(app_paths.find_old_install(self.root), (None, None))
+        app_paths.adopt_old_files(None, self.new, None, self.root / "new.json")      # nothing to move
+        self.assertEqual(self.names(self.root), [])
+        (self.root / ".local/state/other-tape-monitor").mkdir(parents=True)          # not this app's data
+        old = self.root / ".local/state/some-tape-monitor"
+        self.fill(old, "history.sqlite3")
+        config = self.root / ".some_tape_monitor_config.json"
+        config.write_text("settings")
+        self.assertEqual(app_paths.find_old_install(self.root), (old, config))
 
     def test_joins_a_folder_that_only_has_a_log(self):
         self.fill(self.old, "history.sqlite3", "history.sqlite3-wal")

@@ -346,6 +346,6 @@ TP 1 is close, watch the level
   - 每个账号有自己的目录 `~/.local/state/discord-channel-monitor/accounts/<account>/`，存放该账号的设置、历史消息和连接日志。目录名是 Token 的短哈希。
   - 如果已经在用某个账号时才发现旧单账号版本的文件，会单独保留在 `accounts/_legacy/`。之后第一次登录另一个账号时，程序会询问这些记录是否属于它。
   - 头像和图片缓存、导入的声音：`~/.local/state/discord-channel-monitor/`
-  - 旧名称的文件（`~/.legacy_tape_monitor_config.json`、`~/.local/state/legacy-tape-monitor/`）会在下次启动时自动搬到这里。
+  - 旧名称的文件（`~/.<name>_tape_monitor_config.json`、`~/.local/state/<name>-tape-monitor/`）会在下次启动时自动搬到这里。
 - **唯一的例外是 Bark 推送，填写 Bark Key 后才会生效**：生效后，每条推送的精简摘要、Discord 消息链接和发言人头像链接会发送到你填写的 Bark 服务器，再经由 Apple 推送服务送达手机。
 - 本工具只读取消息，不会替你发送任何内容。使用 User Token 属于自动化行为，请自行评估 Discord 服务条款带来的风险。

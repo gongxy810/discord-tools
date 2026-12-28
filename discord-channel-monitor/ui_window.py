@@ -30,7 +30,7 @@ from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPaint
 
 from app_paths import (ACCOUNTS_DIR, ACTIVE_ACCOUNT_PATH, BARK_LOG_PATH, CONFIG_PATH, DATA_DIR,
                        HISTORY_DB_PATH, IMAGE_DIR as IMAGE_CACHE_DIR, NAMES_PATH, SHARED_DIR,
-                       adopt_old_files, write_private_text)
+                       OLD_DATA_DIR, adopt_old_files, write_private_text)
 from account_profile import (
     account_id_for_token,
     active_profile,
@@ -6542,7 +6542,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
 
 IPC_SERVER_NAME = "discord_channel_monitor_ipc"
-OLD_IPC_SERVER_NAME = "legacy_tape_monitor_ipc"     # a copy started before the rename
+# A copy started before the app was renamed: its data folder is still in place and names its server.
+OLD_IPC_SERVER_NAME = OLD_DATA_DIR.name.replace("-", "_") + "_ipc" if OLD_DATA_DIR else None
 
 def main():
     app = QApplication(sys.argv)
@@ -6561,7 +6562,7 @@ def main():
     app.setQuitOnLastWindowClosed(False)
 
     # 1. 单实例检查：尝试连接正在运行的实例
-    for name in (IPC_SERVER_NAME, OLD_IPC_SERVER_NAME):
+    for name in filter(None, (IPC_SERVER_NAME, OLD_IPC_SERVER_NAME)):
         socket = QLocalSocket()
         socket.connectToServer(name)
         if socket.waitForConnected(400):

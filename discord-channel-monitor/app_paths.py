@@ -17,17 +17,26 @@ IMAGE_DIR = DATA_DIR / "images"
 CUSTOM_SOUND_DIR = DATA_DIR / "custom_sounds"
 CLIENT_STATE_PATH = SHARED_DIR / "discord_client.json"
 
-# The names used until December 2026, when the app was called "Legacy Tape Monitor".
-OLD_DATA_DIR = Path.home() / ".local/state/legacy-tape-monitor"
-OLD_CONFIG_PATH = os.path.expanduser("~/.legacy_tape_monitor_config.json")
+
+def find_old_install(home):
+    """(data folder, settings file) of an install made under the app's former name, before
+    December 2026: ~/.local/state/<name>-tape-monitor and ~/.<name>_tape_monitor_config.json."""
+    own = ("history.sqlite3", "names.json", "bark.log", "avatars", "images", "custom_sounds")
+    folders = [d for d in sorted((Path(home) / ".local/state").glob("*-tape-monitor"))
+               if any((d / name).exists() for name in own)]
+    return next(iter(folders), None), next(iter(sorted(Path(home).glob(".*_tape_monitor_config.json"))), None)
+
+
+OLD_DATA_DIR, OLD_CONFIG_PATH = find_old_install(Path.home())
 
 
 def adopt_old_files(old_dir=OLD_DATA_DIR, new_dir=DATA_DIR, old_config=OLD_CONFIG_PATH, new_config=CONFIG_PATH):
     """Move data and settings from the old names to the new ones. Nothing is overwritten or
     deleted. Call before any of the files is opened; OSError = a file is still in use, and the
     next call carries on from there."""
-    old_dir, new_dir = Path(old_dir), Path(new_dir)
-    if old_dir.is_dir():
+    new_dir = Path(new_dir)
+    old_dir = Path(old_dir) if old_dir else None
+    if old_dir and old_dir.is_dir():
         if not new_dir.exists():
             old_dir.rename(new_dir)              # all or nothing
         else:
@@ -39,7 +48,7 @@ def adopt_old_files(old_dir=OLD_DATA_DIR, new_dir=DATA_DIR, old_config=OLD_CONFI
                     item.rename(new_dir / item.name)
             if not any(old_dir.iterdir()):
                 old_dir.rmdir()
-    if os.path.exists(old_config) and not os.path.exists(new_config):
+    if old_config and os.path.exists(old_config) and not os.path.exists(new_config):
         os.rename(old_config, new_config)
 
 

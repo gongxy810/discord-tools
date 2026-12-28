@@ -347,6 +347,6 @@ The preview is drawn on your PC with made-up messages. It sends and downloads no
   - Each account has its own folder, `~/.local/state/discord-channel-monitor/accounts/<account>/`, with its settings, history and connection log. The folder name is a short hash of the token.
   - If you already use one account when files of the older single-account version are found, they are kept apart in `accounts/_legacy/`. The first time you sign in with another account, the monitor asks whether they belong to it.
   - Avatar and image caches, imported sounds: `~/.local/state/discord-channel-monitor/`
-  - Files under the older names (`~/.legacy_tape_monitor_config.json`, `~/.local/state/legacy-tape-monitor/`) are moved here automatically at the next start.
+  - Files under the older names (`~/.<name>_tape_monitor_config.json`, `~/.local/state/<name>-tape-monitor/`) are moved here automatically at the next start.
 - **Bark push is the one exception, and it only works after you enter a Bark key.** Once it is active, the short summary of each pushed alert, its Discord message link and the speaker's avatar link go to the Bark server you choose, and from there to Apple's push service.
 - The tool only reads messages; it never sends anything for you. Using a user token is automation; judge the risk under Discord's Terms of Service yourself.
