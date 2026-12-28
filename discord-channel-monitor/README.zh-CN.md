@@ -101,7 +101,7 @@
 - Key 只保存在本机配置文件里（设置界面中以密码形式隐藏），也可以用环境变量 `BARK_DEVICE_KEY` / `BARK_SERVER` 提供；`config.example.json` 里只有空占位。
 
 ### 6. 贴边小窗与已读管理
-- 顶部左上角和贴边小窗会显示**当前登录账号的 Discord 头像与昵称**；断开连接时显示红点和 `Discord Monitor`。
+- 顶部左上角和贴边小窗会显示**当前登录账号的 Discord 头像与昵称**；只要 Token 有效就会连接，频道和成员可以之后再添加。只有 Token 被拒、探测失败、冷却中或连接断开时才显示红点；正在连接时是灰点。
 - 贴边小窗带微信风格的**红色未读数字徽章**（超过 99 显示 `99+`）。
 - 顶部按钮：
   - **一键已读**：只清零未读数，不删除任何消息。
@@ -112,9 +112,9 @@
 
 ### 7. Windows 11 毛玻璃 UI & 个性化
 - 悬浮玻璃：标题栏、筛选区和每条消息都是独立的 20px 圆角胶囊，中间留透明缝隙，各自透出模糊后的桌面壁纸（胶囊后面的其他窗口不会被模糊）。
-- **同一种玻璃，昼夜两套配色**：浅色和深色层级相同，只有很薄的一层色调和 1px 高光边。右键点太阳 / 月亮按钮可跟随 Windows 主题。
-  - 深色：烟熏玻璃（约 18% 不透明），文字为高对比度 `#F1F5F9`。
-  - 浅色：清爽通透的浅色底（`#F8FAFC`），配深色高对比文字。
+- **同一种玻璃，昼夜两套配色**：浅色和深色层级相同，一层半透明色调和 1px 高光边。右键点太阳 / 月亮按钮可跟随 Windows 主题。
+  - 深色：烟熏玻璃（约 55% 不透明），文字为高对比度 `#F1F5F9`。
+  - 浅色：清爽的浅色底（`#F8FAFC`，约 50% 不透明），配深色高对比文字。
   - 按钮和筛选框是极淡的玻璃底 + 1px 细边，悬停微微提亮；消息卡片和 ⭐ Favorite 卡片是克制的通透玻璃，鼠标悬停时微微提亮；Current entry、TRIM、STOP OUT 和成员颜色为通透的彩色玻璃 + 清晰细边。
 - **深浅色秒切**：切换时只重新着色屏幕上的内容，不会重建消息卡片，即使有几百条消息也不卡顿。
 - 6 套主题色。
@@ -177,8 +177,9 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 
 ### 连接出现 4003 或 4004
 
-- **Gateway 4003** 表示当前会话未通过认证。程序会丢弃本次会话，按正常等待时间重连。
-- **Gateway 4004** 表示 Discord 拒绝了当前凭据。程序会停止自动监听，保留本地历史记录，并显示「设置」按钮。本次运行期间，修改主题、频道或收藏不会再次提交被拒绝的凭据。手动清空并保存的 Token 在下次启动时也会保持为空。
+- **Gateway 4003** 表示当前会话未通过认证。程序会立即停止，不再提交同一个 Token。
+- **Gateway 4004** 表示 Discord 拒绝了当前凭据。程序会停止自动监听，保留本地历史记录，并显示「设置」按钮。修改主题、频道或收藏不会再次提交被拒绝的凭据。
+- 出现以上任一错误后，配置文件会保存被拒 Token 的 SHA-256 指纹（`rejected_token`），重启后也不会再次提交。保存另一个 Token，或清空后保存，指纹就会删除。手动清空并保存的 Token 在下次启动时也会保持为空。
 
 ### 如何获取 Token 和各种 ID
 
@@ -197,12 +198,12 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 
 ### 首次启动的默认界面
 
-新下载的程序在没有本地配置文件时，会使用 `ui_window.py` 里的 `FRESH_INSTALL_SETTINGS`：英文、浅色主题、极光青蓝强调色、660 × 964 窗口、94% 透明度、靠右自动收起、12 行成员监控、6 行收藏频道。之后的修改保存在本机的 `~/.discord_channel_monitor_config.json`，不会进入仓库。Token、Bark Key、服务器 / 频道 / 成员 ID 需要自己填写。
+新下载的程序在没有本地配置文件时，会使用 `ui_window.py` 里的 `FRESH_INSTALL_SETTINGS`：英文、浅色主题、极光青蓝强调色、660 × 964 窗口、98% 不透明度（设置 →「窗口透明度」可在 20–100% 间调节）、靠右自动收起、静默时段预设为美东 08:00–17:00 但默认关闭、内置强提醒 / 降噪关键词、12 行空白成员监控、6 行空白收藏频道。`config.example.json` 中是同一套值。之后的修改保存在本机的 `~/.local/state/discord-channel-monitor/accounts/<account>/config.json`，不会进入仓库。Token、Bark Key、服务器 / 频道 / 成员 ID 需要自己填写。
 
 ### 运行测试（可选）
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m pytest -q tests
 .\.venv\Scripts\python.exe app_entry.py --smoke-test
 ```
 
@@ -224,7 +225,7 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 3. 把 Key 粘贴到 **Bark Key**（`bark_device_key`）。**Bark 服务器** 保持默认 `https://api.day.app`，自建服务器才需要修改。
 4. 点击 **保存**。
 
-设置只保存在本机的 `~/.discord_channel_monitor_config.json`：
+设置只保存在本机的 `~/.local/state/discord-channel-monitor/accounts/<account>/config.json`：
 
 ```json
 {
@@ -342,8 +343,9 @@ TP 1 is close, watch the level
   - 怀疑泄露时，立即修改 Discord 密码，旧 Token 会随之失效。
 - 拿到 Token 后**可以直接关掉浏览器网页**，不影响监听；但**不要点「退出登录」**，否则 Token 会失效，需要重新获取。
 - **数据只保存在你自己的电脑上，不会上传到任何地方**：
-  - 配置文件：`~/.discord_channel_monitor_config.json`
-  - 历史消息、头像和图片缓存、导入的声音：`~/.local/state/discord-channel-monitor/`
+  - 每个账号有自己的目录 `~/.local/state/discord-channel-monitor/accounts/<account>/`，存放该账号的设置、历史消息和连接日志。目录名是 Token 的短哈希。
+  - 如果已经在用某个账号时才发现旧单账号版本的文件，会单独保留在 `accounts/_legacy/`。之后第一次登录另一个账号时，程序会询问这些记录是否属于它。
+  - 头像和图片缓存、导入的声音：`~/.local/state/discord-channel-monitor/`
   - 旧名称的文件（`~/.legacy_tape_monitor_config.json`、`~/.local/state/legacy-tape-monitor/`）会在下次启动时自动搬到这里。
 - **唯一的例外是 Bark 推送，填写 Bark Key 后才会生效**：生效后，每条推送的精简摘要、Discord 消息链接和发言人头像链接会发送到你填写的 Bark 服务器，再经由 Apple 推送服务送达手机。
 - 本工具只读取消息，不会替你发送任何内容。使用 User Token 属于自动化行为，请自行评估 Discord 服务条款带来的风险。

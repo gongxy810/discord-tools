@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 
-from app_paths import NAMES_PATH
+from account_profile import active_profile
 from discord_request_budget import RequestCancelled, request_slot
 FAILED_RETRY_SECONDS = 6 * 3600
 
@@ -25,8 +25,14 @@ def member_display_name(message: dict) -> str:
 
 
 class NameCache:
-    def __init__(self, path=NAMES_PATH):
+    def __init__(self, path=None, *, account_id=None):
+        if path is None:
+            profile = active_profile()
+            path = profile.names_path
+            if account_id is None:
+                account_id = profile.account_id
         self.path = Path(path)
+        self.account_id = str(account_id or "").strip()
         self._lock = threading.Lock()
         # guild_icons: guild id -> icon hash, "" = known to have no icon.
         # user_avatars: user id -> avatar hash, "" = known to use the default avatar.
@@ -327,16 +333,17 @@ class NameCache:
                 self._pending.discard((kind, key))
 
 
-def discord_json_fetcher(token, cancelled=lambda: False):
+def discord_json_fetcher(token, cancelled=lambda: False, *, session=None, client_options=None):
     """GET https://discord.com/api/v9{path} under the shared request budget (3s spacing, 429-aware)."""
-    import requests
+    from discord_http import get_discord_session
 
     def fetch(path):
         with request_slot(cancelled=cancelled) as cooldown:
             if cancelled():
                 raise RequestCancelled('Discord request cancelled')
-            response = requests.get(f"https://discord.com/api/v9{path}",
-                                    headers={"Authorization": token}, timeout=15)
+            http = session if session is not None else get_discord_session(**(client_options or {}))
+            response = http.get(f"https://discord.com/api/v9{path}",
+                                headers={"Authorization": token}, timeout=15)
             if response.status_code == 429:
                 try:
                     cooldown(max(3.0, float(response.json().get("retry_after", 60))))

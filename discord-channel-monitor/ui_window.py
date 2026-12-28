@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import time
 import shutil
 import sqlite3
@@ -27,9 +28,24 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPixmap, QPainter, QPainterPath, QPen, QDesktopServices, QActionGroup, QImageReader, QGuiApplication
 
-from app_paths import (BARK_LOG_PATH, CONFIG_PATH, HISTORY_DB_PATH, IMAGE_DIR as IMAGE_CACHE_DIR, NAMES_PATH,
-                       adopt_old_files)
-from discord_listener import AUTH_REJECTED_STATUS, DiscordGatewayClient, extract_self_user, get_default_discord_token
+from app_paths import (ACCOUNTS_DIR, ACTIVE_ACCOUNT_PATH, BARK_LOG_PATH, CONFIG_PATH, DATA_DIR,
+                       HISTORY_DB_PATH, IMAGE_DIR as IMAGE_CACHE_DIR, NAMES_PATH, SHARED_DIR,
+                       adopt_old_files, write_private_text)
+from account_profile import (
+    account_id_for_token,
+    active_profile,
+    bootstrap_account_profile,
+    claim_legacy_archive,
+    legacy_archive_summary,
+    list_legacy_archives,
+    load_rejected_state,
+    profile_for_token,
+    save_active_account_id,
+    save_rejected_state,
+    set_active_profile,
+)
+from discord_http import client_options_from_config, probe_discord_token
+from discord_listener import AUTH_REJECTED_STATUSES, DiscordGatewayClient, extract_self_user
 from trading_days import recent_trading_days
 from history_store import HistorySyncStopped, HistoryStore, discord_page_fetcher, snowflake
 from active_hours import DEFAULT_END, DEFAULT_START, ET_PRESETS, parse_hhmm, schedule_text, status_key, toasts_allowed
@@ -256,15 +272,28 @@ def format_card_timestamps(ts_val) -> dict:
         "et_zone": ny_dt.strftime("%Z"),
     }
 
+_DEFAULT_CONFIG_PATH = CONFIG_PATH
+_DEFAULT_HISTORY_DB_PATH = HISTORY_DB_PATH
+_DEFAULT_NAMES_PATH = NAMES_PATH
+
+DEFAULT_OPACITY = 0.98
+DEFAULT_OVERLAY = 56
+# Until December 2026 a saved opacity was not applied at start, so these former defaults were
+# never a choice anybody saw: they move to the new default once (`opacity_version`).
+OPACITY_VERSION = 2
+FORMER_DEFAULT_OPACITIES = (0.92, 0.94)
+
 # The look of a fresh install: the owner's own settings, so every new download starts the same.
 # Never put a token, a key, a Discord ID or a screen position here: the repository is public.
 FRESH_INSTALL_SETTINGS = {
     "language": "en",
     "theme": "light",
+    "theme_follow_system": False,
+    "font_scale": 1.0,
     "accent": "aurora",
     "app_icon": "b_dark_titanium",
-    "opacity": 0.94,
-    "bg_overlay": 56,
+    "opacity": DEFAULT_OPACITY,
+    "bg_overlay": DEFAULT_OVERLAY,
     "window_width": 660,
     "window_height": 964,
     "settings_width": 900,
@@ -277,13 +306,107 @@ FRESH_INSTALL_SETTINGS = {
     "favorite_section_mode": "three",
     "toast_duration": 5,
     "active_hours_enabled": False,
+    "active_start": "08:00",
+    "active_end": "17:00",
+    "quiet_hide_toast": True,
+    "strong_keywords": DEFAULT_STRONG_KEYWORDS,
+    "noise_keywords": DEFAULT_NOISE_KEYWORDS,
+    "sound_enabled": True,
+    "sound_quiet_mute": True,
     "sound_choice": "wechat_elegant",
     "sound_volume": 63,
     "bark_enabled": True,        # sends nothing until a Bark key is entered
 }
 
 
-def load_config() -> dict:
+REJECTED_TOKEN_COOLDOWN_SECONDS = 30 * 60
+MAX_REJECTED_TOKENS = 10
+_REJECTED_CODES = (4003, 4004, 401, 403)
+
+
+def token_fingerprint(token) -> str:
+    return hashlib.sha256(str(token or "").strip().encode("utf-8")).hexdigest()
+
+
+def _iter_rejected_entries(cfg: dict):
+    rejected = cfg.get("rejected_token")
+    if isinstance(rejected, dict):
+        yield rejected
+    history = cfg.get("rejected_tokens")
+    if isinstance(history, list):
+        for entry in history:
+            if isinstance(entry, dict):
+                yield entry
+
+
+def _rejected_entry_for_token(cfg: dict, token):
+    if not str(token or "").strip():
+        return None
+    fp = token_fingerprint(token)
+    for entry in _iter_rejected_entries(cfg):
+        code = entry.get("code")
+        if code in _REJECTED_CODES and entry.get("sha256") == fp:
+            return entry
+    return None
+
+
+def record_rejected_token(cfg: dict, token, code: int, *, now=None, source: str = "gateway") -> dict:
+    ts = float(time.time() if now is None else now)
+    fp = token_fingerprint(token)
+    entry = {
+        "sha256": fp,
+        "code": int(code),
+        "rejected_at": ts,
+        "cooldown_until": ts + REJECTED_TOKEN_COOLDOWN_SECONDS,
+        "source": source,
+    }
+    cfg["rejected_token"] = entry
+    existing = [
+        item for item in (cfg.get("rejected_tokens") or [])
+        if isinstance(item, dict) and item.get("sha256") != fp
+    ]
+    existing.append(entry)
+    cfg["rejected_tokens"] = existing[-MAX_REJECTED_TOKENS:]
+    return entry
+
+
+def active_rejection_cooldown(cfg: dict, now=None):
+    ts = float(time.time() if now is None else now)
+    latest = None
+    latest_until = ts
+    for entry in _iter_rejected_entries(cfg):
+        if entry.get("code") not in _REJECTED_CODES:
+            continue
+        try:
+            rejected_at = float(entry.get("rejected_at") or 0)
+            cooldown_until = float(entry.get("cooldown_until") or (rejected_at + REJECTED_TOKEN_COOLDOWN_SECONDS if rejected_at > 0 else 0))
+        except (ValueError, TypeError):
+            continue
+        if cooldown_until > latest_until:
+            latest = entry
+            latest_until = cooldown_until
+    return latest
+
+
+CONNECTING_STATUS = "正在连接 Discord Gateway..."      # same line as the listener's, shown at once
+PROBING_STATUS = "🟡 正在探测凭据是否可用，通过后再连接..."
+PROBE_FAILED_STATUS = "🔴 已停止自动监听：探测失败（网络异常或 Discord 无响应），尚未提交连接，请稍后点击恢复连接"
+NO_TOKEN_STATUS = "⚪ 尚未连接：当前账号没有填写 Token，请打开设置填写"
+
+
+def probe_rate_limited_text(seconds: int) -> str:
+    return f"🔴 已停止自动监听：探测触发 HTTP 429，冷却中，请等待 {seconds} 秒后点击恢复连接"
+
+
+def rejected_status_text(code: int, source: str = "gateway") -> str:
+    if code in AUTH_REJECTED_STATUSES:
+        return AUTH_REJECTED_STATUSES[code]
+    if source == "http_probe" or code in (401, 403):
+        return f"🔴 已停止自动监听。单次探测显示凭据已失效（HTTP {code}）。请检查设置。"
+    return AUTH_REJECTED_STATUSES[4004]
+
+
+def _default_config(*, fresh: bool = False) -> dict:
     cfg = {
         "token": "",
         "channel_id": "",
@@ -298,13 +421,14 @@ def load_config() -> dict:
         "noise_keywords": DEFAULT_NOISE_KEYWORDS,
         "keywords_version": KEYWORDS_VERSION,
         "watch_slots": DEFAULT_SLOT_COUNT,
-        "opacity": 0.92,
+        "opacity": DEFAULT_OPACITY,
+        "opacity_version": OPACITY_VERSION,
         "theme": "dark",
         "font_scale": font_scale.DEFAULT_SCALE,
         "accent": DEFAULT_ACCENT,
         "app_icon": DEFAULT_ICON,
         "bg_image": "",
-        "bg_overlay": 55,
+        "bg_overlay": DEFAULT_OVERLAY,
         "language": "zh",
         **SOUND_DEFAULTS,
         **BARK_DEFAULTS,
@@ -327,15 +451,34 @@ def load_config() -> dict:
         "window_width": DEFAULT_WINDOW_SIZE[0],
         "window_height": DEFAULT_WINDOW_SIZE[1]
     }
-    if not os.path.exists(CONFIG_PATH):
+    if fresh:
         cfg.update(FRESH_INSTALL_SETTINGS)
         cfg["member_watches"] = normalize_watches([], cfg["watch_slots"])
-    if os.path.exists(CONFIG_PATH):
+    return cfg
+
+
+def _resolve_config_paths(path=None, rejected_path=None):
+    if path is not None:
+        return str(path), rejected_path
+    if CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+        return CONFIG_PATH, rejected_path
+    profile = active_profile()
+    return str(profile.config_path), (rejected_path if rejected_path is not None else profile.rejected_state_path)
+
+
+def load_config(path=None, *, rejected_path=None) -> dict:
+    cfg_path, rej_path = _resolve_config_paths(path, rejected_path)
+    cfg = _default_config(fresh=not os.path.exists(cfg_path))
+    if os.path.exists(cfg_path):
         try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            with open(cfg_path, "r", encoding="utf-8") as f:
                 user_cfg = json.load(f)
                 cfg.update(user_cfg)
                 cfg["keywords_version"] = KEYWORDS_VERSION
+                if int(user_cfg.get("opacity_version") or 1) < OPACITY_VERSION:
+                    cfg["opacity_version"] = OPACITY_VERSION
+                    if cfg["opacity"] in FORMER_DEFAULT_OPACITIES:
+                        cfg["opacity"] = DEFAULT_OPACITY
                 migrate_bark(cfg)
                 if int(user_cfg.get("keywords_version") or 1) < KEYWORDS_VERSION:
                     # One-time: add the new default words without touching custom ones.
@@ -357,31 +500,41 @@ def load_config() -> dict:
                 # Old single-line "期权 Alert 频道 ID" setting becomes favourite channels.
                 cfg["favorite_channels"] = normalize_favorites(cfg.get("favorite_channels"),
                                                                user_cfg.get("alert_channel_ids", ""))
-                # An explicitly cleared credential must stay empty on the next launch.
-                if "token" not in user_cfg:
-                    cfg["token"] = get_default_discord_token()
         except Exception:
             # Defaults are used and the next save replaces the file: keep the unreadable one.
             with contextlib.suppress(OSError):
-                shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".broken")
-    else:
-        cfg["token"] = get_default_discord_token()
+                shutil.copyfile(cfg_path, cfg_path + ".broken")
+    if rej_path is not None and os.path.exists(str(rej_path)):
+        rej_state = load_rejected_state(rej_path)
+        if rej_state["rejected_token"] is not None:
+            cfg["rejected_token"] = rej_state["rejected_token"]
+        if rej_state["rejected_tokens"]:
+            existing = {
+                item.get("sha256"): item
+                for item in (cfg.get("rejected_tokens") or [])
+                if isinstance(item, dict) and item.get("sha256")
+            }
+            for item in rej_state["rejected_tokens"]:
+                if item.get("sha256"):
+                    existing[item["sha256"]] = item
+            cfg["rejected_tokens"] = list(existing.values())[-MAX_REJECTED_TOKENS:]
+    # Never silently backfill from ~/.local/state/discord-cli/token.json.
+    cfg["token"] = str(cfg.get("token") or "")
     return cfg
 
-def save_config(cfg: dict):
-    """Write a temporary file, then swap it in: a crash or a full disk mid-write must not
-    destroy the settings and the token."""
-    text = json.dumps(cfg, ensure_ascii=False, indent=2)
-    tmp = CONFIG_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    try:
-        os.replace(tmp, CONFIG_PATH)
-    except PermissionError:            # Windows: another program has the file open right now
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.write(text)
-        with contextlib.suppress(OSError):
-            os.remove(tmp)
+
+def save_config(cfg: dict, path=None, *, rejected_path=None):
+    cfg_path, rej_path = _resolve_config_paths(path, rejected_path)
+    write_private_text(cfg_path, json.dumps(cfg, ensure_ascii=False, indent=2))
+    if rej_path is not None and (
+        isinstance(cfg.get("rejected_token"), dict)
+        or bool(cfg.get("rejected_tokens"))
+        or os.path.exists(str(rej_path))
+    ):
+        save_rejected_state(rej_path, {
+            "rejected_token": cfg.get("rejected_token"),
+            "rejected_tokens": cfg.get("rejected_tokens") or [],
+        })
 
 
 COMBO_AVATAR_SIZE = 18
@@ -745,6 +898,7 @@ class Bridge(QObject):
     status_update = pyqtSignal(str)
     connection_status = pyqtSignal(int, str)
     history_ready = pyqtSignal(int, int, bool, str)
+    probe_done = pyqtSignal(int, dict)
     image_ready = pyqtSignal(str, bool)
     self_user_ready = pyqtSignal(dict)
 
@@ -1211,7 +1365,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         bg_row.addWidget(bg_reset_btn)
         self.bg_overlay_slider = QSlider(Qt.Orientation.Horizontal)
         self.bg_overlay_slider.setRange(0, 90)
-        self.bg_overlay_slider.setValue(int(self.config.get("bg_overlay", 55)))
+        self.bg_overlay_slider.setValue(int(self.config.get("bg_overlay", DEFAULT_OVERLAY)))
         self.bg_overlay_lbl = QLabel(f"{self.bg_overlay_slider.value()}%")
         self.bg_overlay_slider.valueChanged.connect(lambda v: self.bg_overlay_lbl.setText(f"{v}%"))
         overlay_row = QHBoxLayout()
@@ -1223,7 +1377,7 @@ class SettingsDialog(EdgeResizeMixin, QDialog):
         self.auto_hide_check = WrapCheckBox(tr("settings.auto_hide"))
         self.auto_hide_check.setChecked(bool(self.config.get("auto_hide", False)))
 
-        current_op = int(self.config.get("opacity", 0.92) * 100)
+        current_op = round(self.config.get("opacity", DEFAULT_OPACITY) * 100)
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.opacity_slider.setRange(20, 100)
         self.opacity_slider.setValue(current_op)
@@ -3844,9 +3998,31 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     """
     KEEP_MESSAGES = 500
     MAX_CARDS = 300          # cards in the list; more only slow every layout pass
-    def __init__(self, defer_start=False):
+    def __init__(self, defer_start=False, account_profile=None):
         super().__init__()
+        # Tests replace the single-account paths; the running app always uses an account folder.
+        self._custom_test_paths = account_profile is None and (
+            CONFIG_PATH != _DEFAULT_CONFIG_PATH
+            or HISTORY_DB_PATH != _DEFAULT_HISTORY_DB_PATH
+            or NAMES_PATH != _DEFAULT_NAMES_PATH)
+        if account_profile is not None:
+            set_active_profile(account_profile)
         self.config = load_config()
+        history_path, names_path, store_account_id = HISTORY_DB_PATH, NAMES_PATH, None
+        if self._custom_test_paths:
+            self.account_profile = profile_for_token(self.config.get("token", ""))
+        else:
+            self.account_profile = active_profile()
+            if self.config["token"].strip() and not self.account_profile.is_token_bound:
+                self.account_profile = set_active_profile(profile_for_token(self.config["token"]))
+            self.account_profile.ensure_dirs()
+            history_path = self.account_profile.history_db_path
+            names_path = self.account_profile.names_path
+            store_account_id = self.account_profile.account_id
+        self._account_id = self.account_profile.account_id
+        self._probed_ok_tokens = set()
+        self._probing = False           # a credential check is running on its worker thread
+        self._needs_settings = False    # only Settings can help: no token
         set_language(self.config.get("language"))     # before any label is created
         self.theme = self.config.get("theme", "dark")
         # Unread live messages (WeChat-style badge on the edge tab); history never counts.
@@ -3872,8 +4048,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._toasted_ids = set()       # Favorite messages that already had their pop-up (id dedupe)
         self._fav_watermark = None      # newest stored id per Favorite channel when the link dropped
         self._toasts = []               # ordinary pop-ups, newest first (below every Favorite one)
-        self.history = HistoryStore(HISTORY_DB_PATH)
-        self.names = NameCache(NAMES_PATH)
+        self.history = HistoryStore(history_path, account_id=store_account_id)
+        self.names = NameCache(names_path, account_id=store_account_id)
         self.sound = SoundNotifier()       # new-message tone (live messages only)
         self.bark = BarkNotifier(lambda: self.config)   # alerts -> phone, background threads
         self._barked_ids = set()        # message ids already handed to Bark
@@ -3896,6 +4072,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.bridge.status_update.connect(self.update_status)
         self.bridge.connection_status.connect(self._connection_status)
         self.bridge.history_ready.connect(self._history_ready)
+        self.bridge.probe_done.connect(self._probe_done)
         self.bridge.names_updated.connect(self._names_updated)
         self.bridge.avatar_ready.connect(self._avatar_ready)
         self.avatars = AvatarDownloader(on_ready=lambda url, data: self.bridge.avatar_ready.emit(url, data))
@@ -3980,7 +4157,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._size_save_timer.setSingleShot(True)
         self._size_save_timer.setInterval(400)
         self._size_save_timer.timeout.connect(self.save_window_geometry)
-        self.setWindowOpacity(1.0)
+        self.apply_opacity()
 
         main_layout = QVBoxLayout(self)
         # With native blur the window is the glass itself (no shadow margin); otherwise
@@ -4149,6 +4326,13 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                                                   on_mode=self.set_favorite_section_mode)
         card_layout.addWidget(self.favorites_section, 0)
 
+        # Nothing to monitor yet: said here, in the message area. It is not a connection problem.
+        self.empty_hint = QLabel(tr("list.unconfigured"))
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_hint.hide()
+        card_layout.addWidget(self.empty_hint, 0)
+
         # 滚动区域
         self.scroll = SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -4196,7 +4380,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.edge_label = EdgeTab(self)
         self.edge_label.hide()
         self._status_color = "#64748B"
-        self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", 55))
+        self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", DEFAULT_OVERLAY))
         self.apply_theme_styles()
 
         language_bus().changed.connect(self.retranslate_ui)
@@ -4345,6 +4529,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.status_dot.setToolTip(tip)
         self._set_notice(self._notice_raw, getattr(self, "_notice_key", ""))
         self.market_lbl.setText(schedule_text(self.config))
+        self.empty_hint.setText(tr("list.unconfigured"))
         self.favorites_section.set_theme(self.theme)
         for card in self.signals_container.findChildren(DiscordMessageCard):
             card.refresh_ui()             # labels such as "sent an attachment" change language
@@ -4363,11 +4548,12 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.connection_notice.setText(tr(key) if key else translate_status(self._notice_raw))
 
     def _update_recovery_action(self):
-        self.recover_btn.setText(tr("tip.settings" if self._auth_rejected else "recover.button"))
-        self.recover_btn.setToolTip(tr("tip.settings" if self._auth_rejected else "recover.tip"))
+        settings = self._auth_rejected or self._needs_settings
+        self.recover_btn.setText(tr("tip.settings" if settings else "recover.button"))
+        self.recover_btn.setToolTip(tr("tip.settings" if settings else "recover.tip"))
 
     def _recover_monitoring(self):
-        if self._auth_rejected:
+        if self._auth_rejected or self._needs_settings:
             self.show_settings()
         else:
             self.start_monitoring(reset_safety=True)
@@ -4384,7 +4570,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._visible_days = days
             self.prune_history()
             self._rebuild_history()
-        if self.dc_client is None and not self._monitoring_halted:
+        if self.dc_client is None and not self._monitoring_halted and not self._probing:
             self.start_monitoring()
         elif self._status_key in ("status.listening", "status.quiet"):
             self._set_status_key(status_key(self.config))
@@ -4393,44 +4579,55 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         halted = '已停止' in text
         waiting = '等待网络恢复' in text
         dropped = not halted and not waiting and ("断开" in text or "重连" in text)
+        connecting = text == CONNECTING_STATUS
+        no_token = text == NO_TOKEN_STATUS
+        probing = text == PROBING_STATUS
+        cooling = "探测触发 HTTP 429" in text
+        self._needs_settings = no_token
         if dropped:      # loud amber notice while the Gateway is down / reconnecting
             self._set_notice("", "status.disconnected_notice")
             self.connection_notice.setStyleSheet('color: #F59E0B; font-size: 11px; font-weight: 600; background: transparent;')
         else:
-            self._set_notice(text if halted or waiting else '')
-            self.connection_notice.setStyleSheet('color: #F43F5E; font-size: 11px; background: transparent;')
-        self.connection_notice.setVisible(halted or waiting or dropped)
+            # Every state but "connected" is spelled out: a dot alone does not say why.
+            shown = halted or waiting or connecting or no_token or probing
+            self._set_notice(text if shown else '')
+            color = "#94A3B8" if connecting or no_token else "#F59E0B" if probing else "#F43F5E"
+            self.connection_notice.setStyleSheet(f'color: {color}; font-size: 11px; background: transparent;')
+        self.connection_notice.setVisible(dropped or bool(self._notice_raw))
         self._update_recovery_action()
-        self.recover_btn.setVisible(halted)
+        self.recover_btn.setVisible(halted or no_token)
         self._status_tip_raw = text
         self.status_dot.setToolTip(translate_status(text))
         self.status_text.setToolTip(translate_status(text))
-        if "已停止" in text:
-            self._set_status_color("#F43F5E")
-            self._set_status_key("status.auth_rejected" if self._auth_rejected else "status.halted")
-            self.status_text.setStyleSheet("color: #F43F5E; font-size: 10px; font-weight: 600;")
+        # The light: green = connected, grey = connecting / no token, amber = checking the token,
+        # red = rejected, cooling down, check failed, disconnected or stopped.
+        if probing:
+            self._set_light("#F59E0B", "status.probing")
+        elif no_token:
+            self._set_light("#64748B", "status.no_token")
+        elif halted:
+            self._set_light("#F43F5E", "status.cooldown" if cooling
+                            else "status.probe_failed" if text == PROBE_FAILED_STATUS
+                            else "status.auth_rejected" if self._auth_rejected else "status.halted")
         elif "🟢" in text or "已连接" in text or "实时监控中" in text:
-            self._set_status_color("#10B981")
-            self._set_status_key(status_key(self.config))
-            self.status_text.setStyleSheet("color: #10B981; font-size: 10px; font-weight: 600;")
+            self._set_light("#10B981", status_key(self.config))
         elif "鉴权失败" in text or "Token" in text:
-            self._set_status_color("#F43F5E")
-            self._set_status_key("status.token_invalid")
-            self.status_text.setStyleSheet("color: #F43F5E; font-size: 10px; font-weight: 600;")
-        elif waiting or "断开" in text or "重试" in text or "重连" in text:
-            self._set_status_color("#F59E0B")
-            self._set_status_key("status.waiting" if waiting else "status.reconnecting")
-            self.status_text.setStyleSheet("color: #F59E0B; font-size: 10px; font-weight: 600;")
+            self._set_light("#F43F5E", "status.token_invalid")
+        elif waiting or dropped or "重试" in text:
+            self._set_light("#F43F5E", "status.waiting" if waiting else "status.reconnecting")
         else:
-            self._set_status_color("#64748B")
-            self._set_status_key("status.connecting")
-            self.status_text.setStyleSheet("color: #64748B; font-size: 10px;")
+            self._set_light("#64748B", "status.connecting", weight=400)
         self.update_edge_label()   # after the connection state is known (avatar vs red dot)
         self.update_header_identity()
         self.update_tray_status()
 
+    def _set_light(self, color, key, weight=600):
+        self._set_status_color(color)
+        self._set_status_key(key)
+        self.status_text.setStyleSheet(f"color: {color}; font-size: 10px; font-weight: {weight};")
+
     def _set_status_color(self, color):
-        # Green = connected: the edge tab shows the account avatar, anything else the red dot.
+        # Green = connected: the edge tab shows the account avatar, anything else a dot.
         self._connected = color == "#10B981"
         self._status_color = LIVE_GREEN if color == "#10B981" else color
         self.status_dot.set_color(self._status_color)
@@ -4457,6 +4654,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         (channel groups + favourite channels)."""
         ids = self.get_channel_group_ids()
         return ids + [c for c in self.get_alert_channel_ids() if c not in ids]
+
+    def update_empty_hint(self):
+        self.empty_hint.setVisible(bool(self.config.get("token")) and not self.get_monitored_channel_ids()
+                                   and not active_watches(self.config.get("member_watches")))
 
     def reload_filter_options(self):
         """Rebuild the member/server dropdowns from the configured watch slots."""
@@ -4667,6 +4868,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         save_config(self.config)
         self.apply_appearance()
 
+    def apply_opacity(self):
+        self.setWindowOpacity(self.config.get("opacity", DEFAULT_OPACITY))
+
     def apply_appearance(self, icon_changed=False):
         """Single entry point for theme / accent / icon / background: restyles the main
         window and its cards, then notifies the pop-up, settings dialog and edge tab."""
@@ -4683,7 +4887,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         # One refresh, one repaint: existing cards are only recoloured, never rebuilt.
         self.setUpdatesEnabled(False)
         try:
-            self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", 55))
+            self.card.set_background(self.config.get("bg_image", ""), self.config.get("bg_overlay", DEFAULT_OVERLAY))
             self.apply_theme_styles()
             self.apply_pill_layout()
             for i in range(self.signals_layout.count()):
@@ -4788,6 +4992,152 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.favorites.favorites.sort(key=lambda f: wanted_ids.index(f["channel_id"]))
         self.persist_favorites()
 
+    def _save_active_config(self, cfg=None, profile=None):
+        data = self.config if cfg is None else cfg
+        target_profile = self.account_profile if profile is None else profile
+        if self._custom_test_paths and profile is None:
+            save_config(data)
+            return
+        save_config(data, target_profile.config_path, rejected_path=target_profile.rejected_state_path)
+
+    def _active_account_pointer_path(self, profile=None):
+        p = self.account_profile if profile is None else profile
+        if p.root.parent == ACCOUNTS_DIR:
+            return ACTIVE_ACCOUNT_PATH
+        return p.root.parent.parent / "active_account.json"
+
+    def _close_all_toasts(self):
+        for toast in list(self.toast_stack()):
+            with contextlib.suppress(RuntimeError):
+                toast.close()
+        self._favorite_toasts = {}
+        self._toasts = []
+        self._toasted_ids.clear()
+
+    def _apply_window_settings(self, icon_changed):
+        self.update_sound_button()
+        self.apply_appearance(icon_changed=icon_changed)
+        self.apply_opacity()
+        self.set_pinned(not self.config.get("auto_hide", False))
+        self.reload_filter_options()
+
+    def _refresh_account_ui(self, *, old_icon=None):
+        set_language(self.config.get("language"))
+        set_accent(self.config.get("accent"))
+        font_scale.set_scale(self.config.get("font_scale"))
+        set_icon_choice(self.config.get("app_icon"))
+        icon_changed = old_icon is not None and self.config.get("app_icon") != old_icon
+        self.favorites = FavoritesModel(
+            normalize_favorites(self.config.get("favorite_channels"), self.config.get("alert_channel_ids", "")),
+            self.config.get("favorite_pins"),
+            self.config.get("favorite_unpinned"),
+            self.config.get("favorite_modes"),
+        )
+        self._apply_window_settings(icon_changed)
+        self.update_header_identity()
+        self.update_edge_label()
+        self._rebuild_history()
+        self.render_favorites()
+
+    def switch_account(self, new_token: str, *, start: bool = True, initial=None, accounts_dir=None, shared_dir=None, active_path=None) -> bool:
+        """Stop & flush the current account, then switch cleanly into accounts/<account_id>/.
+        `initial`: settings for an account without any of its own yet (first sign-in)."""
+        clean_token = str(new_token or "").strip()
+        old_profile = self.account_profile
+        target_accounts = Path(accounts_dir) if accounts_dir is not None else old_profile.root.parent
+        target_shared = Path(shared_dir) if shared_dir is not None else old_profile.shared_client_state_path.parent
+        new_profile = profile_for_token(clean_token, accounts_dir=target_accounts, shared_dir=target_shared)
+        if new_profile.account_id == self._account_id and new_profile.root == old_profile.root:
+            return False
+
+        # 1. Persist old account state and stop its listener/backfill tasks first.
+        timer = getattr(self, "_save_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+        if not self._custom_test_paths and (old_profile.is_token_bound or old_profile.config_path.exists()):
+            self._save_active_config(self.config, profile=old_profile)
+        old_client = self.dc_client
+        self._stop_monitoring()
+        if old_client is not None and getattr(old_client, "_thread", None) is not None:
+            with contextlib.suppress(Exception):
+                old_client._thread.join(timeout=1.5)
+        with contextlib.suppress(Exception):
+            self.names.save()
+        with contextlib.suppress(Exception):
+            self.history.close()
+        self._tray_drop_timer().stop()
+        self._close_all_toasts()
+
+        # 2. Clear all in-memory state from the old account.
+        old_icon = self.config.get("app_icon", DEFAULT_ICON)
+        self.self_user = {}
+        self._self_avatar_url = ""
+        self._self_avatar = None
+        self.unread_count = 0
+        self._counted_ids = {}
+        self._barked_ids = set()
+        self.seen_message_ids.clear()
+        self._fav_watermark = None
+        self._history_guard = {"reason": ""}
+        self._monitoring_halted = False
+        self._auth_rejected = False
+        self._connected = False
+        self._probed_ok_tokens = set()
+        self._avatar_pixmaps = {}
+        self._guild_icons = {}
+        self._status_tip_raw = ""
+        self.connection_notice.hide()
+        self.recover_btn.hide()
+
+        # 3. Activate the isolated profile and load its own state (or fresh defaults).
+        self._custom_test_paths = False
+        new_profile.ensure_dirs()
+        self.account_profile = set_active_profile(new_profile)
+        self._account_id = new_profile.account_id
+        pointer_path = active_path if active_path is not None else self._active_account_pointer_path(new_profile)
+        save_active_account_id(new_profile.account_id if new_profile.is_token_bound else "", pointer_path)
+
+        if new_profile.config_path.is_file():
+            self.config = load_config(new_profile.config_path, rejected_path=new_profile.rejected_state_path)
+            self.config["token"] = clean_token
+        else:
+            self.config = {**_default_config(fresh=True), **(initial or {}), "token": clean_token}
+            self.config.pop("rejected_token", None)
+            self.config.pop("rejected_tokens", None)
+            self._save_active_config(self.config, profile=new_profile)
+
+        self.history = HistoryStore(new_profile.history_db_path, account_id=new_profile.account_id)
+        self.names = NameCache(new_profile.names_path, account_id=new_profile.account_id)
+        DiscordMessageCard.name_cache = self.names
+
+        # 4. Refresh UI strictly from the newly active account.
+        self._refresh_account_ui(old_icon=old_icon)
+        rejected_entry = _rejected_entry_for_token(self.config, clean_token)
+        if rejected_entry is not None:
+            self._monitoring_halted = self._auth_rejected = True
+            self.update_status(rejected_status_text(rejected_entry["code"], rejected_entry.get("source", "gateway")))
+        elif start:
+            self.start_monitoring(reset_safety=True)
+        return True
+
+    def _offer_legacy_archive(self, profile, token):
+        """First sign-in with this account: ask whether the archived records of the old
+        single-account version are its own. Nothing is assumed, so accounts never mix."""
+        if not profile.is_token_bound or profile.config_path.is_file():
+            return
+        for archive in list_legacy_archives(profile.root.parent):
+            summary = legacy_archive_summary(archive)
+            answer = QMessageBox.question(
+                self, tr("legacy.title"),
+                tr("legacy.ask", count=summary["count"], first=summary["first"] or "-", last=summary["last"] or "-"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if answer == QMessageBox.StandardButton.Yes:
+                try:
+                    claim_legacy_archive(archive, profile, token)
+                except (OSError, sqlite3.Error) as exc:
+                    print(f"[DiscordChannelMonitor] Archive not moved: {exc}", file=sys.stderr)
+                return
+
     def show_settings(self):
         self._settings_open = True
         self._collapse_timer.stop()
@@ -4803,21 +5153,34 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if any(self.config.get(k) != v for k, v in size.items()):
             self.config.update(size)
             if not accepted:
-                save_config(self.config)
+                self._save_active_config()
         if accepted:
             new_cfg = dlg.get_settings()
-            if "token" in new_cfg and new_cfg["token"].strip() != (self.config.get("token") or "").strip():
-                self._auth_rejected = False
-            icon_changed = new_cfg.get("app_icon") != self.config.get("app_icon", DEFAULT_ICON)
-            self.config.update(new_cfg)
-            save_config(self.config)
-            self.set_favorites_from_config()
-            self.update_sound_button()
-            self.apply_appearance(icon_changed=icon_changed)
-            self.setWindowOpacity(self.config.get("opacity", 0.92))
-            self.set_pinned(not self.config.get("auto_hide", False))
-            self.reload_filter_options()
-            self.start_monitoring(reset_safety=True)
+            old_token = (self.config.get("token") or "").strip()
+            new_token = new_cfg["token"].strip() if "token" in new_cfg else old_token
+            old_aid = account_id_for_token(old_token)
+            new_aid = account_id_for_token(new_token)
+            if new_aid != old_aid and not self._custom_test_paths:
+                self._offer_legacy_archive(
+                    profile_for_token(new_token, accounts_dir=self.account_profile.root.parent,
+                                      shared_dir=self.account_profile.shared_client_state_path.parent), new_token)
+                # A first sign-in keeps what was just typed in; a switch between two accounts never
+                # carries the old one's channels, filters or rejected token over.
+                self.switch_account(new_token, initial=None if old_aid else new_cfg)
+            else:
+                if new_token != old_token:
+                    rejected = _rejected_entry_for_token(self.config, new_token)
+                    self._auth_rejected = rejected is not None
+                    if rejected is not None:
+                        self.config["rejected_token"] = rejected
+                    elif not new_token or active_rejection_cooldown(self.config) is None:
+                        self.config.pop("rejected_token", None)
+                icon_changed = new_cfg.get("app_icon") != self.config.get("app_icon", DEFAULT_ICON)
+                self.config.update(new_cfg)
+                self._save_active_config()
+                self.set_favorites_from_config()
+                self._apply_window_settings(icon_changed)
+                self.start_monitoring(reset_safety=True)
         self._settings_open = False
         # Whatever the dialog result, keep the floating window visible and in front.
         self.show()
@@ -4879,7 +5242,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         initial = (user.get("global_name") or user.get("username") or "?")[:1]
         self.edge_label.configure(self.theme, self.is_left_dock(), unread=self.unread_count,
                                   connected=self._connected, paused=paused,
-                                  avatar=self._self_avatar, initial=initial)
+                                  avatar=self._self_avatar, initial=initial,
+                                  dot_color=None if paused or self._status_color == "#F43F5E" else self._status_color)
         self.edge_label.setToolTip(tr("status.paused_tip") if paused else self.status_text.toolTip())
 
     def apply_theme_styles(self):
@@ -4894,6 +5258,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self.title_lbl.setStyleSheet(f"color: {p['text']}; font-family: {UI_FONT_CSS}; font-size: 14px;"
                                      " font-weight: 600; letter-spacing: 0.2px; background: transparent;")
         self.status_text.setStyleSheet(f"color: {p['subtle']}; font-size: 10px; background: transparent;")
+        self.empty_hint.setStyleSheet(f"color: {p['subtle']}; font-size: 12px; padding: 12px; background: transparent;")
         self.market_lbl.setStyleSheet(f"color: {p['subtle']}; font-family: {UI_FONT_CSS}; font-size: 10px; background: transparent;")
         self.theme_btn.set_kind("sun" if self.theme == "dark" else "moon")
         for btn in self.header_buttons:
@@ -4912,14 +5277,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if timer is None:
             timer = self._save_timer = QTimer(self)
             timer.setSingleShot(True)
-            timer.timeout.connect(lambda: save_config(self.config))
+            timer.timeout.connect(lambda: self._save_active_config())
         timer.start(delay)
 
     def flush_config(self):
         timer = getattr(self, "_save_timer", None)
         if timer is not None and timer.isActive():
             timer.stop()
-            save_config(self.config)
+            self._save_active_config()
 
     def restyle_cards_in_chunks(self, size=12):
         """Restyle the visible cards at once and the rest a few per event-loop turn, so a click
@@ -5552,6 +5917,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     def _stop_monitoring(self):
         self._history_cancel.set()
         self._generation += 1
+        self._probing = False          # a running check belongs to the old generation: ignored
         if self.dc_client:
             self.dc_client.stop()
             self.dc_client = None
@@ -5591,6 +5957,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         """Message list + Favorites from the stored history. Only the newest MAX_CARDS messages
         get a card (building the rest just to drop them froze the window for seconds).
         `reuse`: same settings as the last build, so existing cards stay and only new ones are made."""
+        self.update_empty_hint()
         self.seen_message_ids.clear()
         self.signals_container.setUpdatesEnabled(False)
         try:
@@ -5667,23 +6034,80 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         # Always connected: quiet hours only mute pop-ups (see show_toast_popup).
         self.market_lbl.setText(schedule_text(self.config))
         token = self.config.get('token', '')
+        rejected_entry = _rejected_entry_for_token(self.config, token)
+        if rejected_entry is not None:       # refused in an earlier run: wait for a different token
+            self._monitoring_halted = self._auth_rejected = True
+            self.update_status(rejected_status_text(rejected_entry["code"], rejected_entry.get("source", "gateway")))
+            return
         target_channels = self.get_monitored_channel_ids()
         watches = active_watches(self.config.get("member_watches"))
-        if not token or not (target_channels or watches):
-            self.update_status('Token 或监控配置无效')
+        if not token:
+            self.update_status(NO_TOKEN_STATUS)
             return
+        # An empty monitor list does not matter here: the account still connects (update_empty_hint).
+        if active_rejection_cooldown(self.config) is not None and token_fingerprint(token) not in self._probed_ok_tokens:
+            self._start_probe(token)
+            return
+        self._start_gateway(token, target_channels, watches)
 
+    def _start_probe(self, token):
+        """One credential check before IDENTIFY, off the UI thread: the shared request budget
+        may make it wait. The answer arrives in _probe_done."""
         generation = self._generation
+        options = client_options_from_config(self.config)
+        self._probing = True
+        self.update_status(PROBING_STATUS)
+
+        def work():
+            result = probe_discord_token(token, client_options=options,
+                                         cancelled=lambda: self._closing or generation != self._generation)
+            with contextlib.suppress(RuntimeError):        # the window is already gone
+                self.bridge.probe_done.emit(generation, result)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _probe_done(self, generation, result):
+        if self._closing or generation != self._generation:
+            return
+        self._probing = False
+        token = self.config.get('token', '')
+        status = result.get("status")
+        if status == "ok":
+            self._probed_ok_tokens.add(token_fingerprint(token))
+            self._auth_rejected = False
+            if self.config.pop("rejected_token", None) is not None:
+                self._save_active_config()
+            self.start_monitoring()
+            return
+        self._monitoring_halted = True
+        self._auth_rejected = status == "rejected"
+        if status == "rejected":
+            code = int(result.get("http_status") or 401)
+            record_rejected_token(self.config, token, code, source="http_probe")
+            self._save_active_config()
+            self.update_status(rejected_status_text(code, "http_probe"))
+        elif status == "rate_limited":
+            self.update_status(probe_rate_limited_text(int(max(3, round(float(result.get("retry_after") or 60))))))
+        else:
+            self.update_status(PROBE_FAILED_STATUS)
+
+    def _start_gateway(self, token, target_channels, watches):
+        self.update_status(CONNECTING_STATUS)
+        generation = self._generation
+        names_cache = self.names
         self._history_cancel = threading.Event()
         # Connect first and buffer events until the chronological history is ready.
         self._loading_history = True
         self.dc_client = DiscordGatewayClient(
             token=token, target_channel_ids=target_channels,
-            message_filter=(lambda msg, w=watches: match_watch(msg, w) >= 0) if watches else None,
+            # Always given: without channels and filter the client would forward every message.
+            message_filter=lambda msg, w=watches: match_watch(msg, w) >= 0,
             should_connect=lambda: True,
             on_message_callback=lambda msg: self.bridge.new_signal.emit(dict(msg, _generation=generation)),
             on_status_callback=lambda st: self.bridge.connection_status.emit(generation, st),
-            on_event_callback=self._gateway_event)
+            on_event_callback=lambda et, d, g=generation, nc=names_cache: self._gateway_event(et, d, generation=g, names_cache=nc),
+            account_id=self.account_profile.account_id,
+            diagnostics_path=self.account_profile.diagnostics_path,
+            **client_options_from_config(self.config))
         self.dc_client.start()
 
     def _connection_status(self, generation, text):
@@ -5698,7 +6122,11 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._tray_drop_timer().start()
         if '已停止自动监听' in text:
             self._monitoring_halted = True
-            self._auth_rejected = text == AUTH_REJECTED_STATUS
+            code = next((c for c, status in AUTH_REJECTED_STATUSES.items() if status == text), None)
+            self._auth_rejected = code is not None
+            if code is not None:       # remembered across restarts; the hash cannot be used to log in
+                record_rejected_token(self.config, self.config.get("token"), code, source="gateway")
+                self._save_active_config()
             self._tray_drop_timer().stop()
             self._stop_monitoring()
             self._rebuild_history()
@@ -5720,7 +6148,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._sync_id += 1
             self._history_executor.submit(
                 self._fetch_history, self.config['token'],
-                generation, self._sync_id, self._history_cancel, self._history_guard)
+                generation, self._sync_id, self._history_cancel, self._history_guard,
+                self.history, self._account_id)
         elif '断开' in text or '重连' in text or '恢复连接' in text or '等待网络恢复' in text:
             self._history_ok = False
             self._loading_history = True
@@ -5739,8 +6168,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                                                            tr("tray.disconnected_body")))
         return timer
 
-    def _fetch_history(self, token, generation, sync_id, cancelled, history_guard=None):
+    def _fetch_history(self, token, generation, sync_id, cancelled, history_guard=None, history_store=None, account_id=None):
         guard = self._history_guard if history_guard is None else history_guard
+        store = self.history if history_store is None else history_store
+        acct = getattr(self, "_account_id", "") if account_id is None else account_id
 
         def allowed():
             return not cancelled.is_set() and not guard["reason"]
@@ -5753,9 +6184,15 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             for channel_id in channel_ids:
                 if not allowed():
                     break
-                ok = self.history.sync(
+                ok = store.sync(
                     channel_id,
-                    discord_page_fetcher(token, channel_id, allowed),
+                    discord_page_fetcher(
+                        token,
+                        channel_id,
+                        allowed,
+                        client_options=client_options_from_config(getattr(self, "config", None)),
+                        account_id=acct,
+                    ),
                     cancelled=lambda: not allowed(),
                     filter_fn=None,
                 )
@@ -5765,6 +6202,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 all_ok = True
             success = all_ok
         except HistorySyncStopped as exc:
+            if exc.account_id and acct and exc.account_id != acct:
+                return
             error = str(exc) + "；自动补齐已暂停，检查后在设置中保存以重试"
             guard["reason"] = error
         except Exception as exc:
@@ -5817,14 +6256,17 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self.recover_btn.show()
 
     # ---- names / avatars / clearing
-    def _gateway_event(self, event_type, data):
+    def _gateway_event(self, event_type, data, *, generation=None, names_cache=None):
         """Gateway thread: cache guild/channel names from READY / GUILD_CREATE etc.;
         READY also carries the logged-in account (avatar for the edge tab)."""
+        if generation is not None and (self._closing or generation != self._generation):
+            return
+        target_names = self.names if names_cache is None else names_cache
         if event_type == "READY":
             user = extract_self_user(data)
             if user:
                 self.bridge.self_user_ready.emit(user)
-        if self.names.update_from_event(event_type, data):
+        if target_names.update_from_event(event_type, data):
             self.bridge.names_updated.emit()
 
     def _request_names(self, guild_ids, channel_ids, users=(), role_guild_ids=()):
@@ -5834,8 +6276,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         token = self.config.get("token", "")
         if not token or self.dc_client is None or self._closing or not self._connected:
             return
-        todo = self.names.missing(guild_ids, channel_ids, role_guild_ids)
-        todo_users = self.names.missing_users(users)
+        names_cache = self.names
+        todo = names_cache.missing(guild_ids, channel_ids, role_guild_ids)
+        todo_users = names_cache.missing_users(users)
         if not todo and not todo_users:
             return
         generation = self._generation
@@ -5843,19 +6286,23 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         def cancelled():
             return self._closing or generation != self._generation or not self._connected
 
-        fetch = discord_json_fetcher(token, cancelled=cancelled)
+        fetch = discord_json_fetcher(
+            token,
+            cancelled=cancelled,
+            client_options=client_options_from_config(getattr(self, "config", None)),
+        )
 
         def work():
             changed = False
             for guild_id, user_id in todo_users:      # members first: they label the dropdown
-                if self._closing:
+                if cancelled():
                     break
-                changed |= self.names.resolve_user(guild_id, user_id, fetch)
+                changed |= names_cache.resolve_user(guild_id, user_id, fetch)
             for kind, key in todo:
-                if self._closing:
+                if cancelled():
                     break
-                changed |= self.names.resolve(kind, key, fetch)
-            if changed and not self._closing:
+                changed |= names_cache.resolve(kind, key, fetch)
+            if changed and not cancelled():
                 self.bridge.names_updated.emit()
         try:
             self._names_executor.submit(work)
@@ -6129,6 +6576,13 @@ def main():
     except OSError as exc:             # never start with empty settings instead
         QMessageBox.critical(None, "Discord Monitor", tr("start.move_failed", error=exc))
         sys.exit(1)
+    bootstrap_account_profile(
+        legacy_config=CONFIG_PATH,
+        data_dir=DATA_DIR,
+        accounts_dir=ACCOUNTS_DIR,
+        shared_dir=SHARED_DIR,
+        active_path=ACTIVE_ACCOUNT_PATH,
+    )
     setup_bark_log(BARK_LOG_PATH)
 
     # 2. 主实例创建本地 IPC 服务

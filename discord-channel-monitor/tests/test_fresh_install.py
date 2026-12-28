@@ -22,10 +22,9 @@ class TestFreshInstall(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "config.json"
-        for name, value in (("CONFIG_PATH", str(self.path)), ("get_default_discord_token", lambda: "")):
-            p = patch.object(ui, name, value)
-            p.start()
-            self.addCleanup(p.stop)
+        p = patch.object(ui, "CONFIG_PATH", str(self.path))
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_first_start_uses_the_owners_look_and_keeps_it_after_saving(self):
         first = ui.load_config()
@@ -41,6 +40,15 @@ class TestFreshInstall(unittest.TestCase):
         self.path.write_text(json.dumps({"token": "", "theme": "dark"}), encoding="utf-8")
         cfg = ui.load_config()
         self.assertEqual((cfg["theme"], cfg["accent"], cfg["auto_hide"]), ("dark", glass.DEFAULT_ACCENT, False))
+
+    def test_a_former_default_opacity_moves_to_the_solid_one_once(self):
+        self.assertGreaterEqual(ui.DEFAULT_OPACITY, 0.95)
+        for saved, expected in ((0.94, ui.DEFAULT_OPACITY), (0.92, ui.DEFAULT_OPACITY), (0.6, 0.6), (1.0, 1.0)):
+            self.path.write_text(json.dumps({"opacity": saved}), encoding="utf-8")
+            self.assertEqual(ui.load_config()["opacity"], expected)
+        cfg = dict(ui.load_config(), opacity=0.94)          # chosen by hand afterwards: kept
+        ui.save_config(cfg)
+        self.assertEqual(ui.load_config()["opacity"], 0.94)
 
     def test_no_credentials_or_ids_ship_with_the_defaults(self):
         cfg = ui.load_config()

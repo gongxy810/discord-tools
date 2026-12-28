@@ -8,7 +8,8 @@ import sqlite3
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-import requests
+from account_profile import account_id_for_token, active_profile
+from discord_http import get_discord_session
 from discord_request_budget import request_slot
 from alert_parser import embed_text
 from trading_days import NY_TZ, recent_trading_days, history_window_start
@@ -34,10 +35,21 @@ def in_history_window(message, now=None):
 class HistorySyncStopped(RuntimeError):
     """Stop the whole history round and require an explicit user restart."""
 
+    def __init__(self, message, *, http_status=None, account_id=None):
+        super().__init__(message)
+        self.http_status = http_status
+        self.account_id = account_id
+
 
 class HistoryStore:
-    def __init__(self, path):
+    def __init__(self, path=None, *, account_id=None):
+        if path is None:
+            profile = active_profile()
+            path = profile.history_db_path
+            if account_id is None:
+                account_id = profile.account_id
         self.path = Path(path)
+        self.account_id = str(account_id or "").strip()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._held = None
         with self.connect() as db:
@@ -48,7 +60,14 @@ class HistoryStore:
                 CREATE TABLE IF NOT EXISTS progress (
                     channel TEXT PRIMARY KEY, forward INTEGER, floor INTEGER);
                 CREATE TABLE IF NOT EXISTS imports (path TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             ''')
+            if self.account_id:
+                row = db.execute("SELECT value FROM meta WHERE key='account_id'").fetchone()
+                if row is None:
+                    db.execute("INSERT INTO meta(key, value) VALUES ('account_id', ?)", (self.account_id,))
+                elif row[0] != self.account_id:
+                    raise ValueError('History store belongs to a different account')
 
     def hold_open(self):
         """For the running app: write-ahead log plus one idle connection until close(). A live
@@ -206,13 +225,16 @@ class HistoryStore:
         return True
 
 
-def discord_page_fetcher(token, channel, allowed=lambda: True):
+def discord_page_fetcher(token, channel, allowed=lambda: True, *, session=None, client_options=None, account_id=None):
+    expected_account = str(account_id or "").strip() or account_id_for_token(token)
+
     def fetch(**params):
         with request_slot(cancelled=lambda: not allowed()) as cooldown:
             # Recheck AFTER waiting for the shared request budget.
             if not allowed():
                 raise RuntimeError('History sync cancelled or outside monitoring hours')
-            response = requests.get(
+            http = session if session is not None else get_discord_session(**(client_options or {}))
+            response = http.get(
                 f'https://discord.com/api/v9/channels/{channel}/messages',
                 params=params, headers={'Authorization': token}, timeout=15)
             if response.status_code == 429:
@@ -221,9 +243,17 @@ def discord_page_fetcher(token, channel, allowed=lambda: True):
                 except (ValueError, TypeError):
                     delay = 60.0
                 cooldown(delay)
-                raise HistorySyncStopped(f'HTTP 429: 暂停补齐，保留进度，冷却 {delay:g} 秒')
+                raise HistorySyncStopped(
+                    f'HTTP 429: 暂停补齐，保留进度，冷却 {delay:g} 秒',
+                    http_status=429,
+                    account_id=expected_account,
+                )
             if response.status_code in (401, 403):
-                raise HistorySyncStopped(f'历史补齐 HTTP {response.status_code}，已停止自动补齐，请检查权限')
+                raise HistorySyncStopped(
+                    f'历史补齐 HTTP {response.status_code}，已停止自动补齐，请检查权限',
+                    http_status=response.status_code,
+                    account_id=expected_account,
+                )
             if response.headers.get('X-RateLimit-Remaining') == '0':
                 cooldown(float(response.headers.get('X-RateLimit-Reset-After', 3)))
             if response.status_code != 200:

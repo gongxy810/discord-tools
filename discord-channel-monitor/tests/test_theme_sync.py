@@ -84,6 +84,16 @@ class TestThemeSync(unittest.TestCase):
         self.assertTrue(glass.current_icon_ico().endswith("02_radar.ico"))
         self.shortcut_mock.assert_called_once_with(glass.current_icon_ico())
 
+    def test_saved_opacity_applies_at_start_and_after_a_change(self):
+        with patch.object(ui.DiscordChannelMonitorWindow, "setWindowOpacity") as opacity:
+            self.window.config["opacity"] = 0.6
+            self.window.apply_opacity()
+            opacity.assert_called_once_with(0.6)
+            opacity.reset_mock()
+            other = ui.DiscordChannelMonitorWindow()
+            self.addCleanup(other.close)
+            opacity.assert_called_once_with(other.config.get("opacity", ui.DEFAULT_OPACITY))
+
     def test_background_image_and_overlay(self):
         from PyQt6.QtGui import QColor, QImage
         path = str(Path(self.tmp.name) / "bg.png")

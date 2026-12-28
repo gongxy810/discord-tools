@@ -37,12 +37,12 @@ def px(image, x, y):
     return QColor(image.pixel(x, y))
 
 
-class TestSheerTint(unittest.TestCase):
+class TestWindowTint(unittest.TestCase):
     def test_tint_over_the_wallpaper(self):
         dark = glass.GLASS_LAYERS["dark"]["window_alpha"][True]
         light = glass.GLASS_LAYERS["light"]["window_alpha"][True]
-        self.assertTrue(0.12 <= dark <= 0.22)
-        self.assertTrue(0.06 <= light <= 0.12)
+        self.assertTrue(0.45 <= dark <= 0.70)           # solid enough to read, still glass
+        self.assertTrue(0.40 <= light <= 0.70)
 
     def test_no_wallpaper_glass_offscreen(self):
         app = QApplication.instance() or QApplication([])  # noqa: F841 - keep a reference

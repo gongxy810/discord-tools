@@ -67,5 +67,28 @@ class TestAdoptOldFiles(unittest.TestCase):
         self.assertEqual(self.names(self.root), ["new", "new.json"])
 
 
+class TestHardenFilePermissions(unittest.TestCase):
+    @unittest.skipUnless(app_paths.os.name == "nt", "Windows icacls check")
+    def test_windows_acl_removes_inheritance_and_limits_to_current_user(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "secret.json"
+            path.write_text("{}", encoding="utf-8")
+            self.assertTrue(app_paths.harden_file_permissions(path))
+            out = subprocess.run(
+                ["icacls", str(path)],
+                capture_output=True,
+                check=True,
+            ).stdout.decode("mbcs", errors="replace")
+            user = app_paths.os.environ["USERNAME"].lower()
+            acl_lines = [
+                line.strip() for line in out.splitlines()
+                if str(path).lower() in line.lower() or f"{user}:" in line.lower()
+            ]
+            self.assertEqual(len(acl_lines), 1)
+            self.assertIn(f"{user}:(r,w)", acl_lines[0].lower())
+            self.assertNotIn("(i)", acl_lines[0].lower())
+
+
 if __name__ == "__main__":
     unittest.main()

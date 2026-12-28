@@ -1,4 +1,6 @@
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -40,6 +42,8 @@ class TestWindowHistory(unittest.TestCase):
         ]
         for extra in (patch.object(ui, 'save_config'),
                       patch.object(ui, 'NAMES_PATH', Path(self.tmp.name) / 'names.json'),
+                      patch.object(ui, 'probe_discord_token',
+                                   return_value={'status': 'ok', 'http_status': 200, 'retry_after': None}),
                       patch.object(ui.AvatarDownloader, 'get', return_value=None)):
             extra.start()
             self.addCleanup(extra.stop)
@@ -83,7 +87,7 @@ class TestWindowHistory(unittest.TestCase):
     def test_auth_rejection_survives_settings_and_favorites_without_retry(self):
         w = self.window
         w._tray_drop_timer().start()
-        w._connection_status(w._generation, ui.AUTH_REJECTED_STATUS)
+        w._connection_status(w._generation, ui.AUTH_REJECTED_STATUSES[4004])
         self.assertFalse(w._tray_drop_timer().isActive())
         self.assertEqual(w.status_text.text(), "认证失败")
         self.assertEqual(w.recover_btn.text(), "设置")
@@ -99,11 +103,151 @@ class TestWindowHistory(unittest.TestCase):
         self.assertTrue(w._monitoring_halted)
         self.mocks[-1].assert_not_called()
         with patch.object(ui.SettingsDialog, "exec", return_value=1), \
-                patch.object(ui.SettingsDialog, "get_settings", return_value=dict(w.config, token="offline-new")):
+                patch.object(ui.SettingsDialog, "get_settings", return_value={"token": "offline-new"}):
             w.show_settings()
+            self.finish_probe(w)
         self.mocks[-1].assert_called_once()
         self.assertFalse(w._monitoring_halted)
         self.assertFalse(w._auth_rejected)
+        self.assertNotIn("rejected_token", w.config)
+
+    def finish_probe(self, window):
+        """The credential check runs on its own thread; its answer arrives through the event loop."""
+        deadline = time.monotonic() + 5
+        while window._probing and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.005)
+        self.assertFalse(window._probing)
+
+    def restart(self, config):
+        with patch.object(ui, 'load_config', return_value=config):
+            window = ui.DiscordChannelMonitorWindow()
+        self.addCleanup(window.close)
+        return window
+
+    def test_a_rejected_token_is_not_submitted_after_a_restart(self):
+        for code in (4003, 4004):
+            with self.subTest(code=code):
+                w = self.window
+                w._connection_status(w._generation, ui.AUTH_REJECTED_STATUSES[code])
+                self.assertNotIn(w.config["token"], str(w.config["rejected_token"]))
+                self.assertGreater(w.config["rejected_token"]["rejected_at"], 0)
+                self.assertGreater(
+                    w.config["rejected_token"]["cooldown_until"],
+                    w.config["rejected_token"]["rejected_at"],
+                )
+                saved = dict(w.config)
+                self.mocks[-1].reset_mock()
+                again = self.restart(dict(saved))
+                self.mocks[-1].assert_not_called()
+                self.assertTrue(again._auth_rejected)
+                self.assertIn(str(code), again.connection_notice.text())
+                self.assertEqual(again.recover_btn.text(), "设置")
+                self.assertFalse(again.recover_btn.isHidden())
+                again.check_market_status()
+                self.mocks[-1].assert_not_called()
+                other = self.restart(dict(saved, token="offline-new"))
+                self.finish_probe(other)
+                self.mocks[-1].assert_called_once()
+                self.assertFalse(other._auth_rejected)
+                self.assertNotIn("rejected_token", other.config)
+                # Switching back to the previously rejected token is still blocked.
+                with patch.object(ui.SettingsDialog, "exec", return_value=1), \
+                        patch.object(ui.SettingsDialog, "get_settings", return_value={"token": saved["token"]}):
+                    other.show_settings()
+                self.mocks[-1].assert_called_once()
+                self.assertTrue(other._auth_rejected)
+
+    def test_new_token_during_cooldown_uses_single_probe_before_identify(self):
+        w = self.window
+        w._connection_status(w._generation, ui.AUTH_REJECTED_STATUSES[4003])
+        self.mocks[-1].reset_mock()
+        # Probe rejects the replacement token: persisted, Gateway never started.
+        with patch.object(ui, "probe_discord_token",
+                          return_value={"status": "rejected", "http_status": 401, "retry_after": None}) as probe, \
+                patch.object(ui.SettingsDialog, "exec", return_value=1), \
+                patch.object(ui.SettingsDialog, "get_settings", return_value={"token": "offline-bad-2"}):
+            w.show_settings()
+            self.finish_probe(w)
+        probe.assert_called_once()
+        self.mocks[-1].assert_not_called()
+        self.assertTrue(w._auth_rejected)
+        self.assertEqual(w.config["rejected_token"]["source"], "http_probe")
+        self.assertEqual(w.config["rejected_token"]["code"], 401)
+        # Probe rate-limited: halted without hitting Gateway IDENTIFY.
+        with patch.object(ui, "probe_discord_token",
+                          return_value={"status": "rate_limited", "http_status": 429, "retry_after": 30}) as probe, \
+                patch.object(ui.SettingsDialog, "exec", return_value=1), \
+                patch.object(ui.SettingsDialog, "get_settings", return_value={"token": "offline-wait"}):
+            w.show_settings()
+            self.finish_probe(w)
+        probe.assert_called_once()
+        self.mocks[-1].assert_not_called()
+        self.assertTrue(w._monitoring_halted)
+        self.assertIn("429", w.connection_notice.text())
+        self.assertEqual(w.status_text.text(), "冷却中")
+        self.assertEqual(w.recover_btn.text(), "恢复连接")
+        # Probe error: halted without entering Gateway IDENTIFY loop.
+        with patch.object(ui, "probe_discord_token",
+                          return_value={"status": "error", "http_status": None, "retry_after": None}) as probe, \
+                patch.object(ui.SettingsDialog, "exec", return_value=1), \
+                patch.object(ui.SettingsDialog, "get_settings", return_value={"token": "offline-neterr"}):
+            w.show_settings()
+            self.finish_probe(w)
+        probe.assert_called_once()
+        self.mocks[-1].assert_not_called()
+        self.assertTrue(w._monitoring_halted)
+        self.assertEqual(w.status_text.text(), "探测失败")
+        self.assertIn("探测失败", w.connection_notice.text())
+        self.assertFalse(w.connection_notice.isHidden())
+
+    def test_probe_is_announced_does_not_block_and_is_dropped_by_a_newer_start(self):
+        w = self.window
+        w._connection_status(w._generation, ui.AUTH_REJECTED_STATUSES[4003])
+        self.mocks[-1].reset_mock()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow_probe(token, **kwargs):
+            release.wait(5)
+            return {"status": "ok", "http_status": 200, "retry_after": None}
+        with patch.object(ui, "probe_discord_token", side_effect=slow_probe) as probe:
+            w._auth_rejected = False
+            w.config["token"] = "offline-slow"
+            w.start_monitoring(reset_safety=True)              # returns while the check still runs
+            self.assertTrue(w._probing)
+            self.assertEqual(w.status_text.text(), "探测中")
+            self.assertEqual(w.connection_notice.text(), ui.PROBING_STATUS)
+            self.assertFalse(w.connection_notice.isHidden())
+            w.check_market_status()                            # the minute tick starts no second one
+            self.assertEqual(probe.call_count, 1)
+            stale = w._generation
+            w._stop_monitoring()
+            w._probe_done(stale, {"status": "ok"})
+        self.mocks[-1].assert_not_called()
+
+    def test_every_state_but_connected_is_spelled_out(self):
+        w = self.window
+        w.start_monitoring(reset_safety=True)
+        self.assertEqual(w.connection_notice.text(), ui.CONNECTING_STATUS)
+        self.assertEqual(w.status_text.text(), "连接中")
+        self.assertFalse(w.connection_notice.isHidden())
+        self.assertTrue(w.recover_btn.isHidden())
+        w.update_status("🟢 已连接，Discord 频道实时监控中")
+        self.assertTrue(w.connection_notice.isHidden())
+        self.mocks[-1].reset_mock()
+        w.config["token"] = ""
+        w.start_monitoring(reset_safety=True)
+        self.assertEqual(w.connection_notice.text(), ui.NO_TOKEN_STATUS)
+        self.assertFalse(w.connection_notice.isHidden())
+        self.assertEqual(w.status_text.text(), "未填 Token")
+        self.assertEqual(w._status_color, "#64748B")            # nothing failed: no red light
+        self.assertEqual(w.recover_btn.text(), "设置")
+        self.assertFalse(w.recover_btn.isHidden())
+        with patch.object(w, "show_settings") as settings:
+            w.recover_btn.click()
+            settings.assert_called_once()
+        self.mocks[-1].assert_not_called()
 
     def test_history_pause_survives_gateway_resume(self):
         self.window._history_guard['reason'] = 'HTTP 429 自动补齐已暂停'

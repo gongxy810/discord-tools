@@ -1,30 +1,20 @@
 import json
-import os
 import asyncio
-import platform
+import inspect
 import threading
 import random
 from contextlib import suppress
 from typing import Callable, Optional, List, Union
 import websockets
+from account_profile import account_id_for_token, profile_for_token
 from connection_diagnostics import record_status, record_event, exception_reason
 from alert_parser import embed_text
+from discord_http import gateway_handshake_headers, resolve_client_profile
 
 AUTH_REJECTED_STATUS = "🔴 已停止自动监听。Discord 拒绝了当前凭据（Gateway 4004）。请检查设置。"
-
-def get_default_discord_token() -> str:
-    """尝试自动从系统已缓存的 discord-cli token 中读取可用凭据"""
-    cache_path = os.path.expanduser("~/.local/state/discord-cli/token.json")
-    if os.path.exists(cache_path):
-        try:
-            with open(cache_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                token = data.get("token", "").strip()
-                if token:
-                    return token
-        except Exception:
-            pass
-    return ""
+SESSION_REVOKED_STATUS = "🔴 已停止自动监听。Discord 终止了当前会话（Gateway 4003）。请检查设置。"
+# Close codes after which the same token must not be submitted again.
+AUTH_REJECTED_STATUSES = {4003: SESSION_REVOKED_STATUS, 4004: AUTH_REJECTED_STATUS}
 
 def with_embed_text(data: dict) -> dict:
     """Add `embed_text` (embed title / description / fields, e.g. alert-bot ENTRY / COMMENT
@@ -45,6 +35,34 @@ def extract_self_user(ready: dict) -> dict:
     return {"id": str(user.get("id")), "avatar": user.get("avatar") or "",
             "username": str(user.get("username") or ""), "global_name": str(user.get("global_name") or ""),
             "discriminator": str(user.get("discriminator") or "0")}
+
+
+def _connect_headers_kwarg(connect_fn=None) -> str:
+    fn = websockets.connect if connect_fn is None else connect_fn
+    try:
+        params = inspect.signature(fn).parameters
+        if "additional_headers" in params:
+            return "additional_headers"
+        if "extra_headers" in params:
+            return "extra_headers"
+    except (TypeError, ValueError):
+        pass
+    major = str(getattr(websockets, "__version__", "")).split(".", 1)[0]
+    return "extra_headers" if major.isdigit() and int(major) < 12 else "additional_headers"
+
+
+def _supports_user_agent_header(connect_fn=None) -> bool:
+    fn = websockets.connect if connect_fn is None else connect_fn
+    try:
+        params = inspect.signature(fn).parameters
+        if "user_agent_header" in params:
+            return True
+        if params and not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return False
+    except (TypeError, ValueError):
+        pass
+    major = str(getattr(websockets, "__version__", "")).split(".", 1)[0]
+    return major.isdigit() and int(major) >= 10
 
 
 class DiscordGatewayClient:
@@ -68,8 +86,15 @@ class DiscordGatewayClient:
                    "GUILD_ROLE_CREATE", "GUILD_ROLE_UPDATE"}
     GATEWAY_URL = "wss://gateway.discord.gg/?v=9&encoding=json"
 
-    def __init__(self, token: str, target_channel_ids: Union[str, List[str]], on_message_callback: Callable[[dict], None], on_status_callback: Optional[Callable[[str], None]] = None, should_connect: Optional[Callable[[], bool]] = None, message_filter: Optional[Callable[[dict], bool]] = None, on_event_callback: Optional[Callable[[str, dict], None]] = None):
-        self.token = token.strip() if token else get_default_discord_token()
+    def __init__(self, token: str, target_channel_ids: Union[str, List[str]], on_message_callback: Callable[[dict], None], on_status_callback: Optional[Callable[[str], None]] = None, should_connect: Optional[Callable[[], bool]] = None, message_filter: Optional[Callable[[dict], bool]] = None, on_event_callback: Optional[Callable[[str, dict], None]] = None, user_agent: Optional[str] = None, chrome_version: Optional[str] = None, locale: Optional[str] = None, os_version: Optional[str] = None, build_number: Optional[int] = None, fallback_build_number: Optional[int] = None, auto_fetch_build_number: bool = True, account_id: Optional[str] = None, diagnostics_path=None):
+        self.token = str(token or "").strip()
+        self.account_id = str(account_id).strip() if account_id is not None else account_id_for_token(self.token)
+        if diagnostics_path is not None:
+            self.diagnostics_path = diagnostics_path
+        elif self.token:
+            self.diagnostics_path = profile_for_token(self.token).diagnostics_path
+        else:
+            self.diagnostics_path = None
         if isinstance(target_channel_ids, str):
             parts = [c.strip() for c in target_channel_ids.replace(",", " ").split() if c.strip()]
             self.target_channels = set(parts)
@@ -83,6 +108,14 @@ class DiscordGatewayClient:
         self.message_filter = message_filter
         # Receives READY / GUILD_* / CHANNEL_* / THREAD_* dispatches (used for name caching).
         self.on_event_callback = on_event_callback
+        self.user_agent = user_agent
+        self.chrome_version = chrome_version
+        self.locale = locale
+        self.os_version = os_version
+        self.build_number = build_number
+        self.fallback_build_number = fallback_build_number
+        self.auto_fetch_build_number = auto_fetch_build_number
+        self._client_profile: Optional[dict] = None
         self.self_user = {}   # logged-in account, filled from READY
         self.session_id = None
         self.seq = None
@@ -107,8 +140,11 @@ class DiscordGatewayClient:
             return False
         return not self.target_channels
 
+    def _diag_event(self, event: str, **fields):
+        record_event(event, path=self.diagnostics_path, **fields)      # None = the active account's log
+
     def _notify_status(self, msg: str):
-        record_status(msg)
+        record_status(msg, path=self.diagnostics_path)
         if self.on_status_callback:
             self.on_status_callback(msg)
 
@@ -157,18 +193,18 @@ class DiscordGatewayClient:
         """Log why the connection ended (no payloads): reason, opcode, close code, session age."""
         if self.down_since is None and session_age is not None:
             self.down_since = asyncio.get_running_loop().time()
-        record_event("disconnected", reason=info.get("reason"), op=info.get("op"),
-                     resumable=info.get("resumable"), close_code=info.get("close_code"),
-                     close_reason=info.get("close_reason"), error=info.get("error"),
-                     session_age_s=None if session_age is None else round(session_age, 1),
-                     attempt=attempt, seq=self.seq, will_resume=bool(self.session_id and self.seq is not None))
+        self._diag_event("disconnected", reason=info.get("reason"), op=info.get("op"),
+                         resumable=info.get("resumable"), close_code=info.get("close_code"),
+                         close_reason=info.get("close_reason"), error=info.get("error"),
+                         session_age_s=None if session_age is None else round(session_age, 1),
+                         attempt=attempt, seq=self.seq, will_resume=bool(self.session_id and self.seq is not None))
 
     def _record_up(self, mode, replayed):
         downtime = None
         if self.down_since is not None:
             downtime = round(asyncio.get_running_loop().time() - self.down_since, 1)
         self.down_since = None
-        record_event("connected", mode=mode, downtime_s=downtime, replayed_events=replayed)
+        self._diag_event("connected", mode=mode, downtime_s=downtime, replayed_events=replayed)
 
     @staticmethod
     def _close_info(exc) -> dict:
@@ -176,6 +212,24 @@ class DiscordGatewayClient:
         reason = str(getattr(received, "reason", "") or "")[:80] or None
         return {"close_code": getattr(received, "code", None), "close_reason": reason,
                 "sent_code": getattr(getattr(exc, "sent", None), "code", None)}
+
+    def _resolve_client_profile(self) -> dict:
+        if (
+            self._client_profile is not None
+            and self._client_profile.get("build_number_source") != "fallback"
+        ):
+            return self._client_profile
+        profile = resolve_client_profile(
+            user_agent=self.user_agent,
+            chrome_version=self.chrome_version,
+            locale=self.locale,
+            os_version=self.os_version,
+            build_number=self.build_number,
+            fallback_build_number=self.fallback_build_number,
+            allow_fetch=self.auto_fetch_build_number,
+        )
+        self._client_profile = profile
+        return profile
 
     async def _connect_gateway(self):
         while self.is_running:
@@ -189,8 +243,19 @@ class DiscordGatewayClient:
             replayed = 0                                 # dispatches before RESUMED = missed events
             mode = "resume" if self.session_id and self.seq is not None else "identify"
             try:
+                profile = await asyncio.to_thread(self._resolve_client_profile)
                 url = (self.resume_url.rstrip("/") + "/?v=9&encoding=json") if self.session_id and self.resume_url else self.GATEWAY_URL
-                async with websockets.connect(url, ping_interval=None, open_timeout=15, close_timeout=3, max_size=self.MAX_MESSAGE_BYTES) as ws:
+                header_kwarg = _connect_headers_kwarg(websockets.connect)
+                connect_kwargs = {
+                    "ping_interval": None,
+                    "open_timeout": 15,
+                    "close_timeout": 3,
+                    "max_size": self.MAX_MESSAGE_BYTES,
+                    header_kwarg: gateway_handshake_headers(profile["user_agent"]),
+                }
+                if _supports_user_agent_header(websockets.connect):
+                    connect_kwargs["user_agent_header"] = profile["user_agent"]
+                async with websockets.connect(url, **connect_kwargs) as ws:
                     heartbeat_task = None
                     try:
                         hello_raw = await asyncio.wait_for(ws.recv(), timeout=15)
@@ -206,14 +271,7 @@ class DiscordGatewayClient:
                             "d": {
                                 "token": self.token,
                                 "capabilities": 8189,
-                                "properties": {
-                                    "os": "Windows",
-                                    "browser": "Discord Client",
-                                    "release_channel": "stable",
-                                    "client_version": "1.0.9168",
-                                    "os_version": platform.version(),    # e.g. 10.0.26100
-                                    "os_arch": "x64"
-                                },
+                                "properties": dict(profile["properties"]),
                                 "presence": {
                                     "status": "online",
                                     "since": 0,
@@ -321,41 +379,37 @@ class DiscordGatewayClient:
                     self.is_running = False
                     self._notify_status(f"🔴 已停止自动监听：Gateway HTTP {http_status}，请检查后在设置中保存以重试")
                     return
-                if code == 4004:
+                if code in AUTH_REJECTED_STATUSES:
+                    # After a 4003 the token is dead too: identifying again only earned a 4004.
                     self.session_id = self.seq = self.resume_url = None
                     self.is_running = False
                     age = None if ready_at is None else asyncio.get_running_loop().time() - ready_at
-                    self._record_drop({"reason": "authentication_failed", "close_code": code},
+                    self._record_drop({"reason": "not_authenticated" if code == 4003 else "authentication_failed",
+                                       "close_code": code},
                                       age, self.reconnect_count + 1)
-                    self._notify_status(AUTH_REJECTED_STATUS)
+                    self._notify_status(AUTH_REJECTED_STATUSES[code])
                     return
                 if code in (4008, 4010, 4011, 4012, 4013, 4014):
                     self._notify_status(f"🔴 已停止自动监听：Gateway {code}，请检查后在设置中保存以重试")
                     self.is_running = False
                     return
-                if code in (4003, 4007, 4009):
+                if code in (4007, 4009):
                     # A rejected session cannot be resumed, even if READY was just received.
                     self.session_id = self.seq = self.resume_url = None
-                    if code == 4003:
-                        info = {"reason": "not_authenticated", "close_code": code}
-                        self._notify_status("🟡 当前会话未通过认证（Gateway 4003），已断开")
-                    else:
-                        self._notify_status("🟡 会话失效，重新连接中")
+                    self._notify_status("🟡 会话失效，重新连接中")
 
                 reason = exception_reason(e)
                 if info.get("reason") == "server_closed":
                     info = {"reason": "connect_failed" if ready_at is None and "Closed" not in type(e).__name__
                             else "connection_closed", "error": reason}
-                if code != 4003:  # keep only the numeric code for authentication errors
-                    info.update({k: v for k, v in self._close_info(e).items() if v is not None})
+                info.update({k: v for k, v in self._close_info(e).items() if v is not None})
 
             now = asyncio.get_running_loop().time()
             session_age = None if ready_at is None else now - ready_at
             self._record_drop(info, session_age, self.reconnect_count + 1)
             if not self.is_running or not self.should_connect():
                 return
-            if (session_age is not None and session_age >= self.QUICK_RESUME_AFTER_SECONDS
-                    and info.get("close_code") != 4003):
+            if session_age is not None and session_age >= self.QUICK_RESUME_AFTER_SECONDS:
                 # A working session ended (OP 7 / OP 9 / heartbeat / network blip): come back at
                 # once. Discord asks for a 1-5 s random wait after OP 9.
                 self.reconnect_count = 0
@@ -363,7 +417,7 @@ class DiscordGatewayClient:
                 label = {"op7_reconnect": "OP 7 Reconnect", "op9_invalid_session": "OP 9 Invalid Session",
                          "heartbeat_ack_timeout": "Heartbeat ACK timeout"}.get(info.get("reason"), reason)
                 self._notify_status(f"🟡 快速重连 ({label})，{delay:.0f}秒后恢复会话")
-                record_event("retry", delay_s=round(delay, 1), quick=True)
+                self._diag_event("retry", delay_s=round(delay, 1), quick=True)
                 if not await self._wait_before_retry(delay):
                     return
                 continue
@@ -379,7 +433,7 @@ class DiscordGatewayClient:
                 self.reconnect_count = 0
                 continue
             delay = min(60.0, 10.0 * 2 ** (self.reconnect_count - 1) + random.uniform(0, 3))
-            record_event("retry", delay_s=round(delay, 1), quick=False, failures=self.reconnect_count)
+            self._diag_event("retry", delay_s=round(delay, 1), quick=False, failures=self.reconnect_count)
             self._notify_status(f"🟡 断开 ({reason})，{delay:.0f}秒后重连 ({self.reconnect_count}/{self.MAX_FAILURES})")
             if not await self._wait_before_retry(delay):
                 return

@@ -102,7 +102,7 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 - The key is stored only in your local config (the settings field is masked), or set it with the environment variables `BARK_DEVICE_KEY` / `BARK_SERVER`. `config.example.json` holds empty placeholders only.
 
 ### 6. Edge tab & read status
-- The top-left corner of the panel and the edge tab show **your Discord avatar and display name** while connected. When disconnected they show a red dot and `Discord Monitor`.
+- The top-left corner of the panel and the edge tab show **your Discord avatar and display name** while connected. A valid token is enough to connect: channels and members can be added later. The dot is red only when the token was rejected, a check failed or is cooling down, or the connection dropped; it is grey while connecting.
 - The edge tab has a **red unread badge** (`99+` above 99).
 - Header buttons:
   - **Mark all as read**: resets the unread count without deleting anything.
@@ -113,9 +113,9 @@ The section title is translated: **Favorite** (en) / **收藏** (zh) / **Favoris
 
 ### 7. Windows 11 glass UI & personalization
 - Floating glass: the header, filters and every message card are separate 20px rounded pills with clear gaps, each showing the blurred desktop wallpaper behind it (other windows behind a pill are not blurred).
-- **One glass, day and night**: light and dark mode share the same layers, a very sheer tint and a 1px specular rim. Right-click the sun / moon button to follow the Windows theme.
-  - Dark: smoked glass (about 18% opaque) with bright `#F1F5F9` text.
-  - Light: a clear pale tint (`#F8FAFC`) with crisp dark text.
+- **One glass, day and night**: light and dark mode share the same layers, a translucent tint and a 1px specular rim. Right-click the sun / moon button to follow the Windows theme.
+  - Dark: smoked glass (about 55% opaque) with bright `#F1F5F9` text.
+  - Light: a pale tint (`#F8FAFC`, about 50% opaque) with crisp dark text.
   - Buttons and filters are faint glass with a 1px edge, slightly brighter on hover. Message and ⭐ Favorite cards are quiet glass that brightens slightly under the mouse. Current entry, TRIM, STOP OUT and member colours are tinted glass with a clear 1px border.
 - **Instant theme switch**: switching between light and dark only recolours what is on screen; message cards are never rebuilt, so it stays smooth with hundreds of messages.
 - 6 accent colors.
@@ -178,8 +178,9 @@ On first start, click ⚙ **Settings** (top right), enter your token and the ser
 
 ### Gateway errors 4003 and 4004
 
-- **Gateway 4003** means the session was not authenticated. The monitor discards that session and waits before reconnecting.
-- **Gateway 4004** means Discord rejected the credentials. The monitor stops, keeps local history, and displays a **Settings** button. During this run, changes to the theme, channels, or favorites will not resubmit the rejected credentials. If you clear the token and save, the field stays empty on the next launch.
+- **Gateway 4003** means the session was not authenticated. The monitor stops at once and does not submit the same token again.
+- **Gateway 4004** means Discord rejected the credentials. The monitor stops, keeps local history, and displays a **Settings** button. Changes to the theme, channels, or favorites will not resubmit the rejected credentials.
+- After either error, the config file keeps a SHA-256 fingerprint of the rejected token (`rejected_token`), so a restart does not submit it again. Saving a different token, or clearing the field and saving, removes the fingerprint. If you clear the token and save, the field stays empty on the next launch.
 
 ### Getting your token and IDs
 
@@ -198,12 +199,12 @@ On first start, click ⚙ **Settings** (top right), enter your token and the ser
 
 ### Default look on first start
 
-With no local config file, a new download uses `FRESH_INSTALL_SETTINGS` in `ui_window.py`: English, light theme, aurora accent, a 660 × 964 window, 94% opacity, auto-hide on the right edge, 12 member watch rows and 6 Favorite rows. Later changes are saved in `~/.discord_channel_monitor_config.json` on your computer and never enter the repository. You enter the token, the Bark key and the server / channel / member IDs yourself.
+With no local config file, a new download uses `FRESH_INSTALL_SETTINGS` in `ui_window.py`: English, light theme, aurora accent, a 660 × 964 window, 98% opacity (Settings → **Window opacity**, 20–100%), auto-hide on the right edge, quiet hours prepared for 08:00–17:00 ET but switched off, the built-in strong / noise keywords, 12 empty member watch rows and 6 empty Favorite rows. `config.example.json` shows the same values. Later changes are saved in `~/.local/state/discord-channel-monitor/accounts/<account>/config.json` on your computer and never enter the repository. You enter the token, the Bark key and the server / channel / member IDs yourself.
 
 ### Run the tests (optional)
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m pytest -q tests
 .\.venv\Scripts\python.exe app_entry.py --smoke-test
 ```
 
@@ -225,7 +226,7 @@ Get alerts on your iPhone through the free [Bark](https://github.com/Finb/Bark) 
 3. Paste your key into **Bark key** (`bark_device_key`). Leave **Bark server** at `https://api.day.app` unless you host your own.
 4. Click **Save**.
 
-Settings are stored only in `~/.discord_channel_monitor_config.json` on your PC:
+Settings are stored only in `~/.local/state/discord-channel-monitor/accounts/<account>/config.json` on your PC:
 
 ```json
 {
@@ -343,8 +344,9 @@ The preview is drawn on your PC with made-up messages. It sends and downloads no
   - If you think it leaked, change your Discord password right away; the old token stops working.
 - After copying the token you **can close the browser tab**; monitoring keeps running. But **do not click "Log Out"**: that invalidates the token and you would need a new one.
 - **Your data stays on your computer and is never uploaded**:
-  - Config file: `~/.discord_channel_monitor_config.json`
-  - Message history, avatar and image caches, imported sounds: `~/.local/state/discord-channel-monitor/`
+  - Each account has its own folder, `~/.local/state/discord-channel-monitor/accounts/<account>/`, with its settings, history and connection log. The folder name is a short hash of the token.
+  - If you already use one account when files of the older single-account version are found, they are kept apart in `accounts/_legacy/`. The first time you sign in with another account, the monitor asks whether they belong to it.
+  - Avatar and image caches, imported sounds: `~/.local/state/discord-channel-monitor/`
   - Files under the older names (`~/.legacy_tape_monitor_config.json`, `~/.local/state/legacy-tape-monitor/`) are moved here automatically at the next start.
 - **Bark push is the one exception, and it only works after you enter a Bark key.** Once it is active, the short summary of each pushed alert, its Discord message link and the speaker's avatar link go to the Bark server you choose, and from there to Apple's push service.
 - The tool only reads messages; it never sends anything for you. Using a user token is automation; judge the risk under Discord's Terms of Service yourself.

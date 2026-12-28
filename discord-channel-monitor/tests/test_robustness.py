@@ -51,14 +51,11 @@ class TestConfigFile(TempCase):
 
     def test_explicitly_cleared_token_does_not_reappear_from_the_cli(self):
         ui.save_config({"token": ""})
-        with patch.object(ui, "get_default_discord_token", return_value="other") as cached:
-            self.assertEqual(ui.load_config()["token"], "")
-        cached.assert_not_called()
+        self.assertEqual(ui.load_config()["token"], "")
 
     def test_an_unreadable_file_is_kept_aside(self):
         self.path.write_text('{"token": "offline-test", ', encoding="utf-8")
-        with patch.object(ui, "get_default_discord_token", return_value=""):
-            ui.load_config()
+        ui.load_config()
         self.assertIn("offline-test", (self.dir / "config.json.broken").read_text(encoding="utf-8"))
 
 

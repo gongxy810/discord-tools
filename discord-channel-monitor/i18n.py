@@ -48,7 +48,10 @@ STRINGS = {
         "status.backfill_paused": "补齐已暂停",
         "status.backfill_pending": "历史待补齐",
         "status.paused_tip": "监控已暂停，请展开查看原因并恢复连接",
-        "status.config_invalid": "Token 或监控配置无效",
+        "status.probing": "探测中",
+        "status.probe_failed": "探测失败",
+        "status.cooldown": "冷却中",
+        "status.no_token": "未填 Token",
         # schedule line (footer)
         "schedule.clock": "美东 {time} {zone}",
         "schedule.all_day": "全天活跃 | {clock}",
@@ -69,7 +72,7 @@ STRINGS = {
         "raw.gateway_http": "🔴 已停止自动监听：Gateway HTTP {code}，请检查后在设置中保存以重试",
         "raw.gateway_code": "🔴 已停止自动监听：Gateway {code}，请检查后在设置中保存以重试",
         "raw.auth_rejected": "🔴 已停止自动监听。Discord 拒绝了当前凭据（Gateway 4004）。请检查设置。",
-        "raw.not_authenticated": "🟡 当前会话未通过认证（Gateway 4003），已断开",
+        "raw.not_authenticated": "🔴 已停止自动监听。Discord 终止了当前会话（Gateway 4003）。请检查设置。",
         "raw.network_wait": "🟡 等待网络恢复：连续失败 {count} 次 ({reason})，5分钟后自动尝试",
         "raw.disconnected": "🟡 断开 ({reason})，{delay}秒后重连 ({count})",
         "raw.quick_reconnect": "🟡 快速重连 ({reason})，{delay}秒后恢复会话",
@@ -77,6 +80,14 @@ STRINGS = {
         "raw.backfill_denied": "历史补齐 HTTP {code}，已停止自动补齐，请检查权限",
         "raw.backfill_http": "历史补齐 HTTP {code}，保留进度",
         "raw.backfill_paused_suffix": "；自动补齐已暂停，检查后在设置中保存以重试",
+        "raw.probing": "🟡 正在探测凭据是否可用，通过后再连接...",
+        "raw.probe_rejected": "🔴 已停止自动监听。单次探测显示凭据已失效（HTTP {code}）。请检查设置。",
+        "raw.probe_429": "🔴 已停止自动监听：探测触发 HTTP 429，冷却中，请等待 {delay} 秒后点击恢复连接",
+        "raw.probe_failed": "🔴 已停止自动监听：探测失败（网络异常或 Discord 无响应），尚未提交连接，请稍后点击恢复连接",
+        "raw.no_token": "⚪ 尚未连接：当前账号没有填写 Token，请打开设置填写",
+        "list.unconfigured": "还没有配置监控频道、收藏频道或成员。打开设置添加后，消息会显示在这里。",
+        "legacy.title": "发现旧版本的记录",
+        "legacy.ask": "旧版本留下了一份单独归档的记录：{count} 条消息（{first} 至 {last}），以及当时的频道和收藏设置。\n\n它们属于你正在登录的这个账号吗？\n\n选“是”会移入该账号；选“否”则继续保留归档，下次登录其他账号时再问。",
         # message cards / pop-up
         "card.group": "频道组",
         "card.server": "服务器 {id}",
@@ -367,7 +378,10 @@ STRINGS = {
         "status.backfill_paused": "Backfill paused",
         "status.backfill_pending": "History pending",
         "status.paused_tip": "Monitoring is paused — expand the panel to see why and reconnect",
-        "status.config_invalid": "Invalid token or watch settings",
+        "status.probing": "Checking token",
+        "status.probe_failed": "Check failed",
+        "status.cooldown": "Cooling down",
+        "status.no_token": "No token",
         "schedule.clock": "ET {time} {zone}",
         "schedule.all_day": "Active all day | {clock}",
         "schedule.active": "Active hours",
@@ -386,7 +400,7 @@ STRINGS = {
         "raw.gateway_http": "🔴 Monitoring stopped: Gateway HTTP {code}. Check your settings and save to retry",
         "raw.gateway_code": "🔴 Monitoring stopped: Gateway {code}. Check your settings and save to retry",
         "raw.auth_rejected": "🔴 Monitoring stopped. Discord rejected the credentials (Gateway 4004). Check your settings.",
-        "raw.not_authenticated": "🟡 Disconnected. The session was not authenticated (Gateway 4003).",
+        "raw.not_authenticated": "🔴 Monitoring stopped. Discord ended the session (Gateway 4003). Check your settings.",
         "raw.network_wait": "🟡 Waiting for the network: {count} failures in a row ({reason}), retrying in 5 minutes",
         "raw.disconnected": "🟡 Disconnected ({reason}), reconnecting in {delay}s ({count})",
         "raw.quick_reconnect": "🟡 Quick reconnect ({reason}), resuming the session in {delay}s",
@@ -394,6 +408,14 @@ STRINGS = {
         "raw.backfill_denied": "History backfill HTTP {code}: automatic backfill stopped, please check permissions",
         "raw.backfill_http": "History backfill HTTP {code}, progress kept",
         "raw.backfill_paused_suffix": "; automatic backfill paused — check your settings and save to retry",
+        "raw.probing": "🟡 Checking the credentials before connecting...",
+        "raw.probe_rejected": "🔴 Monitoring stopped. A single check shows the credentials are no longer valid (HTTP {code}). Check your settings.",
+        "raw.probe_429": "🔴 Monitoring stopped: the check hit HTTP 429 and is cooling down. Wait {delay} s, then click Reconnect",
+        "raw.probe_failed": "🔴 Monitoring stopped: the check failed (network error or no answer from Discord). Nothing was submitted; click Reconnect later",
+        "raw.no_token": "⚪ Not connected: this account has no token. Open Settings to enter it",
+        "list.unconfigured": "No channels, Favorites or members to monitor yet. Add them in Settings and their messages appear here.",
+        "legacy.title": "Records from the previous version",
+        "legacy.ask": "The previous version left a separate archive: {count} messages ({first} to {last}) with the channel and Favorite settings of that time.\n\nDo they belong to the account you are signing in with?\n\nYes moves them into this account. No keeps the archive and asks again at the next sign-in with another account.",
         "card.group": "Channel group",
         "card.server": "Server {id}",
         "card.et_tip": "US Eastern {time} ({zone})",
@@ -679,7 +701,10 @@ STRINGS = {
         "status.backfill_paused": "Rattrapage en pause",
         "status.backfill_pending": "Historique en attente",
         "status.paused_tip": "Surveillance en pause — dépliez le panneau pour voir la cause et reconnecter",
-        "status.config_invalid": "Token ou configuration de surveillance invalide",
+        "status.probing": "Vérification",
+        "status.probe_failed": "Échec du test",
+        "status.cooldown": "Pause imposée",
+        "status.no_token": "Aucun token",
         "schedule.clock": "ET {time} {zone}",
         "schedule.all_day": "Actif toute la journée | {clock}",
         "schedule.active": "Heures actives",
@@ -698,7 +723,7 @@ STRINGS = {
         "raw.gateway_http": "🔴 Surveillance arrêtée : Gateway HTTP {code}. Vérifiez les paramètres puis enregistrez pour réessayer",
         "raw.gateway_code": "🔴 Surveillance arrêtée : Gateway {code}. Vérifiez les paramètres puis enregistrez pour réessayer",
         "raw.auth_rejected": "🔴 Surveillance arrêtée. Discord a refusé les identifiants (Gateway 4004). Vérifiez les paramètres.",
-        "raw.not_authenticated": "🟡 Déconnexion. La session n’a pas été authentifiée (Gateway 4003).",
+        "raw.not_authenticated": "🔴 Surveillance arrêtée. Discord a mis fin à la session (Gateway 4003). Vérifiez les paramètres.",
         "raw.network_wait": "🟡 Attente du réseau : {count} échecs d’affilée ({reason}), nouvel essai dans 5 minutes",
         "raw.disconnected": "🟡 Déconnecté ({reason}), reconnexion dans {delay} s ({count})",
         "raw.quick_reconnect": "🟡 Reconnexion rapide ({reason}), reprise de la session dans {delay} s",
@@ -706,6 +731,14 @@ STRINGS = {
         "raw.backfill_denied": "Rattrapage de l’historique HTTP {code} : arrêt automatique, vérifiez les permissions",
         "raw.backfill_http": "Rattrapage de l’historique HTTP {code}, progression conservée",
         "raw.backfill_paused_suffix": " ; rattrapage automatique en pause — vérifiez les paramètres puis enregistrez pour réessayer",
+        "raw.probing": "🟡 Vérification des identifiants avant la connexion...",
+        "raw.probe_rejected": "🔴 Surveillance arrêtée. Un test unique montre que les identifiants ne sont plus valides (HTTP {code}). Vérifiez les paramètres.",
+        "raw.probe_429": "🔴 Surveillance arrêtée : le test a reçu HTTP 429, pause imposée. Attendez {delay} s puis cliquez sur Reconnecter",
+        "raw.probe_failed": "🔴 Surveillance arrêtée : échec du test (erreur réseau ou Discord sans réponse). Rien n’a été envoyé ; cliquez plus tard sur Reconnecter",
+        "raw.no_token": "⚪ Non connecté : ce compte n’a pas de token. Ouvrez les paramètres pour le saisir",
+        "list.unconfigured": "Aucun salon, Favori ou membre à surveiller. Ajoutez-en dans les paramètres : leurs messages s’afficheront ici.",
+        "legacy.title": "Données de la version précédente",
+        "legacy.ask": "La version précédente a laissé une archive séparée : {count} messages (du {first} au {last}) avec les salons et Favoris d’alors.\n\nAppartiennent-ils au compte que vous connectez ?\n\nOui les déplace dans ce compte. Non garde l’archive et repose la question à la prochaine connexion d’un autre compte.",
         "card.group": "Groupe de salons",
         "card.server": "Serveur {id}",
         "card.et_tip": "Heure de l’Est (US) {time} ({zone})",
@@ -1008,7 +1041,6 @@ def _pattern(template: str) -> re.Pattern:
 
 _RAW_KEYS = [k for k in STRINGS[DEFAULT_LANGUAGE] if k.startswith("raw.") and k != "raw.backfill_paused_suffix"]
 _RAW_PATTERNS = [(k, _pattern(STRINGS[DEFAULT_LANGUAGE][k])) for k in _RAW_KEYS]
-_FIXED_STATUS = {STRINGS[DEFAULT_LANGUAGE]["status.config_invalid"]: "status.config_invalid"}
 
 
 def translate_status(text: str) -> str:
@@ -1021,8 +1053,6 @@ def translate_status(text: str) -> str:
     zh_suffix = STRINGS[DEFAULT_LANGUAGE]["raw.backfill_paused_suffix"]
     if text.endswith(zh_suffix):
         text, suffix = text[:-len(zh_suffix)], tr("raw.backfill_paused_suffix")
-    if text in _FIXED_STATUS:
-        return tr(_FIXED_STATUS[text]) + suffix
     for key, pattern in _RAW_PATTERNS:
         m = pattern.match(text)
         if m:

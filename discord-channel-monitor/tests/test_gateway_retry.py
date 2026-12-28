@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from discord_listener import AUTH_REJECTED_STATUS, DiscordGatewayClient
+from discord_listener import AUTH_REJECTED_STATUSES, DiscordGatewayClient
 
 
 class Socket:
@@ -25,6 +25,9 @@ class TestGatewayRetry(unittest.IsolatedAsyncioTestCase):
             diagnostic = patch(f'discord_listener.{name}')
             setattr(self, name, diagnostic.start())
             self.addCleanup(diagnostic.stop)
+        fetch = patch('discord_http.fetch_client_build_number', return_value=None)
+        fetch.start()
+        self.addCleanup(fetch.stop)
 
     async def test_final_status_keeps_close_codes(self):
         exc = RuntimeError('secret-token must not be logged')
@@ -102,7 +105,7 @@ class TestGatewayRetry(unittest.IsolatedAsyncioTestCase):
                 ]))
 
     async def test_rate_limit_and_auth_stop_immediately(self):
-        for code in (4004, 4008):
+        for code in (4003, 4004, 4008):
             exc = RuntimeError('offline')
             exc.rcvd = SimpleNamespace(code=code)
             client = DiscordGatewayClient('offline', '123', lambda m: None)
@@ -163,9 +166,12 @@ class TestQuickResume(unittest.IsolatedAsyncioTestCase):
         self.events = []
         for name in ('record_status', 'record_event'):
             target = patch(f'discord_listener.{name}',
-                           side_effect=(lambda e, **f: self.events.append(dict(f, event=e))) if name == 'record_event' else None)
+                           side_effect=(lambda e, path=None, **f: self.events.append(dict(f, event=e))) if name == 'record_event' else None)
             target.start()
             self.addCleanup(target.stop)
+        fetch = patch('discord_http.fetch_client_build_number', return_value=None)
+        fetch.start()
+        self.addCleanup(fetch.stop)
 
     def client(self):
         statuses = []
@@ -200,16 +206,53 @@ class TestQuickResume(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(up[1]['downtime_s'])
         self.assertNotIn('offline', json.dumps(self.events))                 # never the token
 
-    async def test_identifies_as_the_windows_client(self):
-        client, _statuses = self.client()
+    async def test_identifies_as_the_windows_chrome_client_with_handshake_headers(self):
+        ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36'
+        client = DiscordGatewayClient(
+            'offline', '123', lambda m: None,
+            user_agent=ua, locale='en-US', os_version='11', build_number=432100, auto_fetch_build_number=False,
+        )
+        client.is_running = True
+        client.QUICK_RESUME_AFTER_SECONDS = 0
         socket = Socket([HELLO, READY, {'op': 7}])
-        with patch('discord_listener.platform.version', return_value='10.0.26100'):
-            await self.run_sockets(client, [socket], [False])
+        connect, _wait = await self.run_sockets(client, [socket], [False])
+        self.assertEqual(
+            connect.call_args.kwargs['additional_headers'],
+            {'User-Agent': ua, 'Origin': 'https://discord.com'},
+        )
+        self.assertEqual(connect.call_args.kwargs['user_agent_header'], ua)
         identify = json.loads(socket.send.await_args_list[0].args[0])
         self.assertEqual(identify['op'], 2)
         properties = identify['d']['properties']
-        self.assertEqual((properties['os'], properties['os_version'], properties['os_arch']),
-                         ('Windows', '10.0.26100', 'x64'))
+        self.assertEqual(properties['os'], 'Windows')
+        self.assertEqual(properties['browser'], 'Chrome')
+        self.assertEqual(properties['os_version'], '11')
+        self.assertEqual(properties['system_locale'], 'en-US')
+        self.assertEqual(properties['browser_user_agent'], ua)
+        self.assertEqual(properties['browser_version'], '151.0.0.0')
+        self.assertEqual(properties['release_channel'], 'stable')
+        self.assertEqual(properties['client_build_number'], 432100)
+        self.assertIsNone(properties['client_event_source'])
+        self.assertNotIn('token', properties)
+
+    async def test_legacy_websockets_uses_extra_headers(self):
+        ua = 'Mozilla/5.0 Chrome/151.0.0.0 Safari/537.36'
+        client = DiscordGatewayClient(
+            'offline', '123', lambda m: None,
+            user_agent=ua, build_number=432100, auto_fetch_build_number=False,
+        )
+        client.is_running = True
+        client.QUICK_RESUME_AFTER_SECONDS = 0
+        calls = []
+
+        def legacy_connect(uri, extra_headers=None, ping_interval=None, open_timeout=None, close_timeout=None, max_size=None):
+            calls.append((uri, extra_headers))
+            return Socket([HELLO, READY, {'op': 7}])
+
+        with patch('discord_listener.websockets.connect', new=legacy_connect), \
+             patch.object(client, '_wait_before_retry', AsyncMock(return_value=False)):
+            await client._connect_gateway()
+        self.assertEqual(calls[0][1], {'User-Agent': ua, 'Origin': 'https://discord.com'})
 
     async def test_op9_not_resumable_identifies_after_a_short_wait(self):
         client, _statuses = self.client()
@@ -233,26 +276,26 @@ class TestQuickResume(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((drop['close_code'], drop['close_reason']), (1006, 'abnormal'))
         self.assertEqual(drop['error'], 'ConnectionError server=1006')
 
-    async def test_unauthenticated_session_is_discarded_and_rejection_ends_retries(self):
-        client, statuses = self.client()
-        first = Socket([HELLO, READY])
-        closed = ConnectionError('private request')
-        closed.rcvd = SimpleNamespace(code=4003, reason='private close reason')
-        first.recv.side_effect = [json.dumps(HELLO), json.dumps(READY), closed]
-        rejected = ConnectionError('private request')
-        rejected.rcvd = SimpleNamespace(code=4004, reason='private close reason')
-        connect, wait = await self.run_sockets(client, [first, rejected], [True])
-        self.assertEqual(connect.call_count, 2)
-        wait.assert_awaited_once()
-        self.assertGreaterEqual(wait.await_args.args[0], 10)
-        drops = [event for event in self.events if event['event'] == 'disconnected']
-        self.assertEqual([event['close_code'] for event in drops], [4003, 4004])
-        self.assertFalse(any(event['will_resume'] for event in drops))
-        self.assertEqual((client.session_id, client.seq, client.resume_url), (None, None, None))
-        self.assertFalse(client.is_running)
-        self.assertEqual(statuses[-1], AUTH_REJECTED_STATUS)
-        self.assertNotIn('private', json.dumps([self.events, statuses]))
-        self.assertNotIn('offline', json.dumps([self.events, statuses]))
+    async def test_a_rejected_token_is_never_submitted_twice(self):
+        for code, reason in ((4003, 'not_authenticated'), (4004, 'authentication_failed')):
+            with self.subTest(code=code):
+                self.events.clear()
+                client, statuses = self.client()
+                first = Socket([HELLO, READY])
+                closed = ConnectionError('private request')
+                closed.rcvd = SimpleNamespace(code=code, reason='private close reason')
+                first.recv.side_effect = [json.dumps(HELLO), json.dumps(READY), closed]
+                connect, wait = await self.run_sockets(client, [first], [])
+                connect.assert_called_once()
+                wait.assert_not_awaited()
+                drops = [event for event in self.events if event['event'] == 'disconnected']
+                self.assertEqual([(d['close_code'], d['reason'], d['will_resume']) for d in drops],
+                                 [(code, reason, False)])
+                self.assertEqual((client.session_id, client.seq, client.resume_url), (None, None, None))
+                self.assertFalse(client.is_running)
+                self.assertEqual(statuses[-1], AUTH_REJECTED_STATUSES[code])
+                self.assertNotIn('private', json.dumps([self.events, statuses]))
+                self.assertNotIn('offline', json.dumps([self.events, statuses]))
 
     async def test_short_sessions_still_back_off(self):
         client, _statuses = self.client()

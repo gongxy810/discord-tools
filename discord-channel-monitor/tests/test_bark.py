@@ -175,8 +175,7 @@ class TestBarkConfig(unittest.TestCase):
             path = Path(tmp) / "config.json"
             path.write_text(json.dumps({"token": "offline-test", "bark_key": FAKE_KEY,
                                         "bark_server": "https://bark.example.com"}), "utf-8")
-            with mock.patch.object(ui, "CONFIG_PATH", str(path)), \
-                    mock.patch.object(ui, "get_default_discord_token", return_value=""):
+            with mock.patch.object(ui, "CONFIG_PATH", str(path)):
                 cfg = ui.load_config()
         self.assertEqual((cfg["bark_device_key"], cfg["bark_server_url"]), (FAKE_KEY, "https://bark.example.com"))
         self.assertNotIn("bark_key", cfg)

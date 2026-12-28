@@ -37,7 +37,8 @@ class TestHistoryWorker(unittest.TestCase):
         w = self.window()
         w.history.sync.side_effect = lambda cid, fetch, **kw: fetch(after='1', limit=100)
         with patch('history_store.request_slot', slot), \
-             patch('history_store.requests.get') as get:
+             patch('history_store.get_discord_session') as get_session:
+            get = get_session.return_value.get
             get.return_value.status_code = 429
             get.return_value.json.return_value = {'retry_after': 90}
             for sync_id in (1, 2):

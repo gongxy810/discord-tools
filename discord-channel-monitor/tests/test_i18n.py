@@ -72,13 +72,14 @@ class TestDictionaries(unittest.TestCase):
         i18n.set_language("en")
         paused = "历史补齐 HTTP 403，已停止自动补齐，请检查权限；自动补齐已暂停，检查后在设置中保存以重试"
         self.assertIsNone(CJK.search(i18n.translate_status(paused)))
-        self.assertEqual(i18n.translate_status("Token 或监控配置无效"), "Invalid token or watch settings")
+        self.assertEqual(i18n.translate_status(ui.NO_TOKEN_STATUS),
+                         "⚪ Not connected: this account has no token. Open Settings to enter it")
         self.assertEqual(i18n.translate_status("OSError 10054"), "OSError 10054")    # unknown: unchanged
         i18n.set_language("zh")
         self.assertEqual(i18n.translate_status("🟢 已连接，Discord 频道实时监控中"), "🟢 已连接，Discord 频道实时监控中")
 
     def test_bus_fires_only_on_change(self):
-        app = QApplication.instance() or QApplication([])
+        type(self).app = QApplication.instance() or QApplication([])     # kept: the bus dies with it
         seen = []
         bus = i18n.language_bus()
         bus.changed.connect(seen.append)

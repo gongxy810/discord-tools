@@ -41,7 +41,7 @@ class TestNewKeywords(unittest.TestCase):
             path = os.path.join(d, "c.json")
             with open(path, "w") as f:
                 json.dump({"strong_keywords": "ENTRY|MYWORD", "font_scale": 1.3, "bark_group": "g", "window_width": 500}, f)
-            with mock.patch.object(ui, "CONFIG_PATH", path), mock.patch.object(ui, "get_default_discord_token", return_value=""):
+            with mock.patch.object(ui, "CONFIG_PATH", path):
                 cfg = ui.load_config()
                 self.assertTrue(cfg["strong_keywords"].startswith("ENTRY|MYWORD|"))
                 self.assertIn("resistence", cfg["strong_keywords"])

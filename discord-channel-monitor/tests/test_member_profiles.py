@@ -89,7 +89,7 @@ class TestResolveUser(unittest.TestCase):
         fetch = discord_json_fetcher("offline", cancelled=lambda: True)
         users = self.names.missing_users([(GUILD, UID)])
         guilds = self.names.missing([GUILD])
-        with patch("requests.get") as get:
+        with patch("requests.Session.request") as get:
             self.assertFalse(self.names.resolve_user(GUILD, UID, fetch))
             self.assertFalse(self.names.resolve("guilds", GUILD, fetch))
             get.assert_not_called()

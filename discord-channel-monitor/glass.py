@@ -218,14 +218,14 @@ def app_icon() -> QIcon:
 
 
 # ---------------------------------------------------------------- glass painting
-# iOS notification glass: blurred wallpaper (wallpaper.py), a very sheer tint and a 1px
+# iOS notification glass: blurred wallpaper (wallpaper.py), a translucent tint and a 1px
 # specular rim, bright top-left and fading bottom-right. Light = the same glass by day.
 RADIUS = 20.0                                   # floating cards and windows
 INNER_RADIUS = 14.0                             # rows nested inside a card
 GLASS_LAYERS = {
     "dark": {
         "base": QColor(18, 20, 26),
-        "window_alpha": {True: 0.18, False: 0.94},      # over the blurred wallpaper / without it
+        "window_alpha": {True: 0.55, False: 0.97},      # over the blurred wallpaper / without it
         "hairline": QColor(255, 255, 255, 26),          # 0.10, outermost edge
         "card": QColor(255, 255, 255, 12),              # 0.045
         "card_hover": QColor(255, 255, 255, 20),        # 0.08
@@ -237,7 +237,7 @@ GLASS_LAYERS = {
     },
     "light": {
         "base": QColor(248, 250, 252),                  # #F8FAFC
-        "window_alpha": {True: 0.09, False: 0.94},
+        "window_alpha": {True: 0.50, False: 0.97},
         "hairline": QColor(15, 23, 42, 26),             # 0.10
         "card": QColor(255, 255, 255, 140),             # 0.55
         "card_hover": QColor(255, 255, 255, 200),       # 0.78
@@ -275,7 +275,7 @@ def paint_glass(painter: QPainter, rect: QRectF, radius: float, theme: str, tint
                 blurred: bool = False, surface="window", hover=False, widget=None):
     """One glass layer. surface="window": a floating piece of glass; `blurred` = the wallpaper
     is drawn behind it (needs `widget`, to know where it is on the desktop), so the tint stays
-    sheer. "card": a sub-card (faint veil, brighter on hover, 1px border). `tint` colours it."""
+    translucent. "card": a sub-card (faint veil, brighter on hover, 1px border). `tint` colours it."""
     g = glass_layers(theme)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -532,6 +532,7 @@ class EdgeTab(QWidget):
         self.unread = 0
         self.connected = False
         self.paused = False
+        self.dot_color = self.UNREAD_RED
         self.avatar = None          # QPixmap of the logged-in user (None until downloaded)
         self.initial = ""           # placeholder letter while the avatar downloads
         self._icon = app_icon_pixmap(48)
@@ -548,7 +549,10 @@ class EdgeTab(QWidget):
             return ""
         return "99+" if self.unread > 99 else str(self.unread)
 
-    def configure(self, theme, left_dock, unread=0, connected=False, paused=False, avatar=None, initial=""):
+    def configure(self, theme, left_dock, unread=0, connected=False, paused=False, avatar=None, initial="",
+                  dot_color=None):
+        """`dot_color`: the light while not connected; None = red (rejected / failed / disconnected)."""
+        self.dot_color = dot_color or self.UNREAD_RED
         self.theme, self.left_dock = theme, left_dock
         self.unread, self.connected, self.paused = max(0, int(unread)), bool(connected), bool(paused)
         self.avatar = avatar if avatar is not None and not avatar.isNull() else None
@@ -595,19 +599,19 @@ class EdgeTab(QWidget):
             painter.setPen(QPen(QColor(0, 0, 0, 40), 0.8))
             painter.drawEllipse(c, r + 0.9, r + 0.9)
         else:
-            # no token / invalid / failed / disconnected / paused: prominent red dot with glow
-            red = QColor(self.UNREAD_RED)
+            # Not connected: prominent dot with glow; red = invalid / failed / disconnected / paused.
+            dot = QColor(self.dot_color)
             glow = QRadialGradient(c, 10)
-            g0 = QColor(red)
+            g0 = QColor(dot)
             g0.setAlpha(140)
-            g1 = QColor(red)
+            g1 = QColor(dot)
             g1.setAlpha(0)
             glow.setColorAt(0.35, g0)
             glow.setColorAt(1.0, g1)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(glow))
             painter.drawEllipse(c, 10, 10)
-            painter.setBrush(red)
+            painter.setBrush(dot)
             painter.drawEllipse(c, 4.5, 4.5)
         # WeChat-style red unread badge; hidden when there is nothing unread
         text = self.badge_text()

@@ -26,7 +26,7 @@
   "auto_hide": true,
   "fixed_expanded": false,
   "dock_edge": "right",
-  "opacity": 0.94,
+  "opacity": 0.98,
   "window_width": 660,
   "window_height": 964,
   "settings_width": 900,
@@ -41,5 +41,13 @@
   "bark_sound": "glass",
   "bark_icon": "",
   "bark_title": "",
-  "bark_level": "timeSensitive"
+  "bark_level": "timeSensitive",
+  "theme_follow_system": false,
+  "font_scale": 1.0,
+  "strong_keywords": "ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out|calls?|puts?|longs?|shorts?|iwm|spy|qqq|tsla|nvda|amzn|aapl|mu|enter|add|hold|candles?|lod|hod",
+  "noise_keywords": "good morning|gm|recap",
+  "sound_enabled": true,
+  "sound_quiet_mute": true,
+  "opacity_version": 2,
+  "keywords_version": 4
 }

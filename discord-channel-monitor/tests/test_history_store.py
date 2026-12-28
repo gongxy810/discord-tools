@@ -158,19 +158,22 @@ class TestHistory(unittest.TestCase):
         @contextmanager
         def slot(**kwargs):
             yield delays.append
-        with patch('history_store.request_slot', slot), patch('history_store.requests.get') as request:
+        with patch('history_store.request_slot', slot), patch('history_store.get_discord_session') as get_session:
+            request = get_session.return_value.get
             request.return_value.status_code = 429
             request.return_value.json.return_value = {'retry_after': 8.5}
             with self.assertRaisesRegex(RuntimeError, '429'):
                 discord_page_fetcher('offline', '123')(after='1', limit=100)
             request.assert_called_once()
+            self.assertEqual(request.call_args.kwargs['headers'], {'Authorization': 'offline'})
         self.assertEqual(delays, [8.5])
 
     def test_unauthorized_request_is_not_retried(self):
         @contextmanager
         def slot(**kwargs):
             yield lambda seconds: None
-        with patch('history_store.request_slot', slot), patch('history_store.requests.get') as request:
+        with patch('history_store.request_slot', slot), patch('history_store.get_discord_session') as get_session:
+            request = get_session.return_value.get
             request.return_value.status_code = 403
             request.return_value.headers = {}
             with self.assertRaisesRegex(RuntimeError, '403'):
