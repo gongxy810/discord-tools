@@ -78,6 +78,9 @@ class DiscordGatewayClient:
     # Discord moves sessions between servers every few hours (OP 7) and network paths blip.
     # A session that ran at least this long is resumed at once instead of backing off.
     QUICK_RESUME_AFTER_SECONDS = 30.0
+    # Why a connection ended or failed when the network, not Discord, was the cause: the wait before
+    # the next try ends as soon as Windows reports the network is back (network_restored).
+    NETWORK_REASONS = {"connect_failed", "connection_closed", "heartbeat_ack_timeout", "heartbeat_send_failed"}
     # Close code for leaving a session we want to RESUME: 1000 / 1001 would end the session
     # on Discord's side, so the RESUME that follows was always refused (OP 9).
     RESUME_CLOSE_CODE = 4000
@@ -123,6 +126,7 @@ class DiscordGatewayClient:
         self._main_task = None
         self.is_running = False
         self.reconnect_count = 0
+        self._network_back = threading.Event()
         self.down_since = None       # loop time the last working session was lost
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -161,6 +165,11 @@ class DiscordGatewayClient:
             with suppress(RuntimeError):
                 self._loop.call_soon_threadsafe(self._cancel_main)
 
+    def network_restored(self):
+        """Any thread: the network is back, so a wait caused by losing it is over. Without such a
+        wait this does nothing; a try that starts later forgets it."""
+        self._network_back.set()
+
     def _cancel_main(self):
         if self._main_task:
             self._main_task.cancel()
@@ -180,9 +189,14 @@ class DiscordGatewayClient:
             self._loop.run_until_complete(self._loop.shutdown_asyncgens())
             self._loop.close()
 
-    async def _wait_before_retry(self, delay):
+    async def _wait_before_retry(self, delay, network=False):
+        """False = stopped meanwhile. `network`: waiting for the network, see network_restored()."""
         deadline = asyncio.get_running_loop().time() + delay
         while self.is_running and self.should_connect():
+            if network and self._network_back.is_set():
+                self._diag_event("network_restored")
+                self.reconnect_count = 0
+                return True
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 return True
@@ -237,6 +251,7 @@ class DiscordGatewayClient:
                 self._notify_status("非交易时段，监控休眠中")
                 return
             self._notify_status("正在连接 Discord Gateway...")
+            self._network_back.clear()
             ready_at = None
             reason = "服务器要求重连"
             info = {"reason": "server_closed"}           # why this connection ended
@@ -411,9 +426,9 @@ class DiscordGatewayClient:
                 return
             if session_age is not None and session_age >= self.QUICK_RESUME_AFTER_SECONDS:
                 # A working session ended (OP 7 / OP 9 / heartbeat / network blip): come back at
-                # once. Discord asks for a 1-5 s random wait after OP 9.
+                # once. Discord asks for a 1-5 s random wait after OP 9, and for none after OP 7.
                 self.reconnect_count = 0
-                delay = random.uniform(1.0, 5.0 if info.get("op") == 9 else 3.0)
+                delay = 0.0 if info.get("op") == 7 else random.uniform(1.0, 5.0 if info.get("op") == 9 else 3.0)
                 label = {"op7_reconnect": "OP 7 Reconnect", "op9_invalid_session": "OP 9 Invalid Session",
                          "heartbeat_ack_timeout": "Heartbeat ACK timeout"}.get(info.get("reason"), reason)
                 self._notify_status(f"🟡 快速重连 ({label})，{delay:.0f}秒后恢复会话")
@@ -425,9 +440,10 @@ class DiscordGatewayClient:
             if ready_at is not None and asyncio.get_running_loop().time() - ready_at >= self.STABLE_SECONDS:
                 self.reconnect_count = 0
             self.reconnect_count += 1
+            network = info.get("reason") in self.NETWORK_REASONS and info.get("close_code") is None
             if self.reconnect_count >= self.MAX_FAILURES:
                 self._notify_status(f"🟡 等待网络恢复：连续失败 {self.reconnect_count} 次 ({reason})，5分钟后自动尝试")
-                if not await self._wait_before_retry(self.NETWORK_COOLDOWN_SECONDS):
+                if not await self._wait_before_retry(self.NETWORK_COOLDOWN_SECONDS, network=network):
                     self.is_running = False
                     return
                 self.reconnect_count = 0
@@ -435,5 +451,5 @@ class DiscordGatewayClient:
             delay = min(60.0, 10.0 * 2 ** (self.reconnect_count - 1) + random.uniform(0, 3))
             self._diag_event("retry", delay_s=round(delay, 1), quick=False, failures=self.reconnect_count)
             self._notify_status(f"🟡 断开 ({reason})，{delay:.0f}秒后重连 ({self.reconnect_count}/{self.MAX_FAILURES})")
-            if not await self._wait_before_retry(delay):
+            if not await self._wait_before_retry(delay, network=network):
                 return

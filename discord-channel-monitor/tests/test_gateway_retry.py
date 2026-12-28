@@ -1,9 +1,18 @@
+import asyncio
 import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
+
 from discord_listener import AUTH_REJECTED_STATUSES, DiscordGatewayClient
+
+
+def closed(code):
+    """Discord closed the connection with this code."""
+    return ConnectionClosedError(Close(code, ''), None)
 
 
 class Socket:
@@ -137,6 +146,28 @@ class TestGatewayRetry(unittest.IsolatedAsyncioTestCase):
         client.should_connect = lambda: False
         self.assertFalse(await client._wait_before_retry(60))
 
+    async def test_network_back_ends_only_a_wait_for_the_network(self):
+        client = DiscordGatewayClient('offline', '123', lambda m: None)
+        client.is_running, client.reconnect_count = True, 4
+        client.network_restored()
+        with patch('discord_listener.record_event'):
+            self.assertTrue(await asyncio.wait_for(client._wait_before_retry(60, network=True), 1))
+            self.assertEqual(client.reconnect_count, 0)
+            with self.assertRaises(asyncio.TimeoutError):          # e.g. Discord ended the session
+                await asyncio.wait_for(client._wait_before_retry(60), 0.05)
+
+    async def test_only_network_failures_wait_for_the_network(self):
+        for error, network in ((OSError('no route'), True), (closed(4000), False)):
+            client = DiscordGatewayClient('offline', '123', lambda m: None)
+            client.is_running = True
+            client.network_restored()                              # from before this try: forgotten
+            with patch('discord_listener.websockets.connect', side_effect=error), \
+                 patch('discord_listener.record_event'), \
+                 patch.object(client, '_wait_before_retry', AsyncMock(return_value=False)) as wait:
+                await client._connect_gateway()
+            self.assertEqual(wait.await_args.kwargs['network'], network)
+            self.assertFalse(client._network_back.is_set())
+
     async def test_stable_session_resets_failure_count(self):
         client = DiscordGatewayClient('offline', '123', lambda m: None)
         client.is_running = True
@@ -193,7 +224,7 @@ class TestQuickResume(unittest.IsolatedAsyncioTestCase):
                          {'op': 0, 't': 'RESUMED', 's': 4, 'd': {}}, {'op': 7, 'd': None}])
         connect, wait = await self.run_sockets(client, [first, second], [True, False])
         first.close.assert_awaited_with(code=4000)
-        self.assertLessEqual(wait.call_args_list[0].args[0], 3)            # not 10-60 s backoff
+        self.assertEqual(wait.call_args_list[0].args[0], 0)                # Discord asked for it: no wait
         self.assertEqual(client.reconnect_count, 0)
         self.assertEqual(connect.call_args_list[1].args[0], 'wss://resume.example/?v=9&encoding=json')
         resume = json.loads(second.send.await_args_list[0].args[0])

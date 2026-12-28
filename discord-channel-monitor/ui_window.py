@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from PyQt6.QtCore import QSize, QTime, Qt, QPoint, QPointF, QRect, QRectF, pyqtSignal, QObject, QTimer, QEvent, QUrl
 from PyQt6 import sip
-from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket, QNetworkInformation
 from PyQt6.QtWidgets import (
     QMessageBox,
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -85,6 +85,7 @@ import discord_jump
 import win_glass
 import wallpaper
 from font_scale import scale_layout, sp
+from win_power import full_speed
 
 NY_TZ = ZoneInfo("America/New_York")
 MIN_WINDOW_WIDTH = 440
@@ -294,8 +295,8 @@ FRESH_INSTALL_SETTINGS = {
     "app_icon": "b_dark_titanium",
     "opacity": DEFAULT_OPACITY,
     "bg_overlay": DEFAULT_OVERLAY,
-    "window_width": 660,
-    "window_height": 964,
+    "window_width": 479,
+    "window_height": 1032,      # a smaller screen gets what fits
     "settings_width": 900,
     "settings_height": 630,
     "dock_edge": "right",
@@ -3998,6 +3999,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
     """
     KEEP_MESSAGES = 500
     MAX_CARDS = 300          # cards in the list; more only slow every layout pass
+    FIRST_CARDS = 30         # at start: built at once, the older ones right after in short steps
+    BACKLOG_STEP_MS = 12
     def __init__(self, defer_start=False, account_profile=None):
         super().__init__()
         # Tests replace the single-account paths; the running app always uses an account folder.
@@ -4021,6 +4024,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             store_account_id = self.account_profile.account_id
         self._account_id = self.account_profile.account_id
         self._probed_ok_tokens = set()
+        self._network_info = None
         self._probing = False           # a credential check is running on its worker thread
         self._needs_settings = False    # only Settings can help: no token
         set_language(self.config.get("language"))     # before any label is created
@@ -4065,6 +4069,9 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._auth_rejected = False
         self._history_guard = {"reason": ""}
         self._pending_messages = []
+        self._card_backlog = []         # (message, member_hit) still without a card, newest first
+        self._backlog_timer = QTimer(self, singleShot=True, interval=0)
+        self._backlog_timer.timeout.connect(self._build_backlog)
         self._visible_days = recent_trading_days()
 
         self.bridge = Bridge()
@@ -5581,12 +5588,14 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
 
         is_history = bool(data.get('_history_load'))
         if not is_history:
-            if self.is_special(data):      # before the catch-up buffer below: never late, never lost
+            if self.is_special(data):      # first: every post of theirs, whatever the rules below say
                 self.bark_push(data)
             if self._loading_history:
+                # Shown at once, but stored after the catch-up: a newer row in the database would
+                # make it skip the missing ones before it.
                 self._pending_messages.append(data)
-                return
-            self.history.save(channel_id, [data], advance=self._history_ok)
+            else:
+                self.history.save(channel_id, [data], advance=self._history_ok)
         rule = self.keyword_rules().classify(data)        # "strong" | "noise" | ""
         if alert_hit:
             self.add_favorite_message(data)
@@ -5691,14 +5700,16 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         marks, self._fav_watermark = self._fav_watermark, None
         recovered = []
         for channel_id, last in (marks or {}).items():
-            missed = [m for m in self.history.recent(channel_id, self.RECOVER_PER_CHANNEL)
-                      if int(m.get("id") or 0) > last and str(m.get("id")) not in self._toasted_ids]
+            recent = [m for m in self.history.recent(channel_id, self.RECOVER_PER_CHANNEL)
+                      if int(m.get("id") or 0) > last]
+            missed = [m for m in recent if str(m.get("id")) not in self._toasted_ids]
             for message in missed:
                 self.mark_unread(message)
                 if self.is_special(message):       # all of them, not just the newest
                     self.bark_push(message)
             if missed:
-                self.favorite_popup(missed[-1])
+                # A live message that came in during the catch-up is newer: its pop-up stays.
+                self.favorite_popup(missed[-1], show=missed[-1] is recent[-1])
             recovered += missed
         return recovered
 
@@ -5725,9 +5736,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._rules_key, self._rules = key, KeywordRules(*key)
         return self._rules
 
-    def favorite_popup(self, message: dict, rule=None) -> bool:
+    def favorite_popup(self, message: dict, rule=None, show=True) -> bool:
         """Pinned pop-up for a Favorite channel message, once per message id. Noise gets none;
-        STOP OUT / ALL OUT / STC turns the channel's pop-up into a "Closed" countdown."""
+        STOP OUT / ALL OUT / STC turns the channel's pop-up into a "Closed" countdown.
+        `show` False: phone only (Bark), the pop-up already shows something newer."""
         rule = self.keyword_rules().classify(message) if rule is None else rule
         message_id = str(message.get("id") or "")
         if rule == "noise" or (message_id and message_id in self._toasted_ids):
@@ -5737,7 +5749,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         parsed = custom_message_toast(dict(message, _accent=""), self.names)   # "" -> theme accent
         parsed["closed"] = is_close_signal(message)
         self.bark_push(message, favorite=True)   # first: only queues, so the phone is not behind the pop-up
-        self.show_toast_popup(parsed, self._et_time(message), persistent=True)
+        if show:
+            self.show_toast_popup(parsed, self._et_time(message), persistent=True)
         return True
 
     def bark_signal(self, message: dict, rule=None):
@@ -5950,13 +5963,50 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             elif has_watches:
                 found.extend((m, True, False) for m in self.history.recent(channel_id, self.KEEP_MESSAGES * 4)
                              if match_watch(m, watches) >= 0)
-        found.sort(key=lambda row: int(row[0].get("id", 0)))
+        if self._pending_messages:             # on screen already, stored after the catch-up
+            stored = {str(row[0].get("id")) for row in found}
+            for m in self._pending_messages:
+                channel_id = str(m.get("channel_id", ""))
+                hit = match_watch(m, watches) >= 0
+                if str(m.get("id")) not in stored and (hit or channel_id in groups or channel_id in alerts):
+                    found.append((m, hit, channel_id in groups))
+        found.sort(key=lambda row: int(row[0].get("id") or 0))
         return found
 
-    def _rebuild_history(self, reuse=False):
+    def _history_card(self, message, member_hit):
+        self.images.prefetch(url for url, _label in image_items(message))
+        rule = self.keyword_rules().classify(message)
+        return DiscordMessageCard(self._card_data(message, member_hit, rule),
+                                  parent=self.signals_container, theme=self.theme)
+
+    def _build_backlog(self):
+        """A few more cards below the ones already listed, then back to the event loop."""
+        if self._closing or not self._card_backlog:
+            return
+        until = time.perf_counter() + self.BACKLOG_STEP_MS / 1000
+        self.signals_container.setUpdatesEnabled(False)
+        try:
+            while self._card_backlog and time.perf_counter() < until:
+                card = self._history_card(*self._card_backlog.pop(0))
+                card.setVisible(self.card_visible(card))
+                self.signals_layout.insertWidget(self.signals_layout.count() - 1, card)     # above the stretch
+        finally:
+            self.signals_container.setUpdatesEnabled(True)
+        if self._card_backlog:
+            self._backlog_timer.start()
+            return
+        self._trim_cards()                     # live messages came in meanwhile
+        if self._connected:
+            self._request_visible_names()
+
+    def _rebuild_history(self, reuse=False, staged=False):
         """Message list + Favorites from the stored history. Only the newest MAX_CARDS messages
         get a card (building the rest just to drop them froze the window for seconds).
-        `reuse`: same settings as the last build, so existing cards stay and only new ones are made."""
+        `reuse`: same settings as the last build, so existing cards stay and only new ones are made.
+        `staged`: an empty list gets its first screen now and the older cards in short steps; a
+        catch-up that ends before they are done leaves the rest to those steps as well."""
+        staged = staged or (reuse and bool(self._card_backlog))
+        self._card_backlog = []
         self.update_empty_hint()
         self.seen_message_ids.clear()
         self.signals_container.setUpdatesEnabled(False)
@@ -5984,15 +6034,12 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
                 self.names.save()
                 self.reload_filter_options()
 
-            cards = []
-            for message, member_hit in wanted:
-                card = kept.pop(str(message.get("id")), None)
-                if card is None:
-                    self.images.prefetch(url for url, _label in image_items(message))
-                    rule = self.keyword_rules().classify(message)
-                    card = DiscordMessageCard(self._card_data(message, member_hit, rule),
-                                              parent=self.signals_container, theme=self.theme)
-                cards.append(card)
+            if staged and (kept or not old):
+                listed = [i for i, (m, _hit) in enumerate(wanted) if str(m.get("id")) in kept]
+                now = max([self.FIRST_CARDS] + [i + 1 for i in listed[-1:]])     # at least down to the last card
+                wanted, self._card_backlog = wanted[:now], wanted[now:]
+            cards = [kept.pop(str(message.get("id")), None) or self._history_card(message, member_hit)
+                     for message, member_hit in wanted]
 
             staying = set(map(id, cards))
             for card in old:
@@ -6015,6 +6062,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             self._request_visible_names()
         self.render_favorites()
         self.persist_favorites()
+        if self._card_backlog:
+            self._backlog_timer.start()
 
     def start_monitoring(self, reset_safety=False):
         if self._auth_rejected:
@@ -6030,7 +6079,10 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._stop_monitoring()
         self.history.hold_open()
         self.prune_history()
-        self._rebuild_history()
+        self._connect()                        # its thread connects while the list is being built
+        self._rebuild_history(staged=True)
+
+    def _connect(self):
         # Always connected: quiet hours only mute pop-ups (see show_toast_popup).
         self.market_lbl.setText(schedule_text(self.config))
         token = self.config.get('token', '')
@@ -6090,6 +6142,16 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         else:
             self.update_status(PROBE_FAILED_STATUS)
 
+    def _watch_network(self):
+        """Once: Windows tells when the network is back, so a reconnect need not sit out its wait."""
+        if self._network_info is None and QNetworkInformation.loadBackendByFeatures(QNetworkInformation.Feature.Reachability):
+            self._network_info = QNetworkInformation.instance()
+            self._network_info.reachabilityChanged.connect(self._reachability_changed)
+
+    def _reachability_changed(self, reachability):
+        if reachability == QNetworkInformation.Reachability.Online and self.dc_client is not None:
+            self.dc_client.network_restored()
+
     def _start_gateway(self, token, target_channels, watches):
         self.update_status(CONNECTING_STATUS)
         generation = self._generation
@@ -6109,6 +6171,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
             diagnostics_path=self.account_profile.diagnostics_path,
             **client_options_from_config(self.config))
         self.dc_client.start()
+        self._watch_network()
 
     def _connection_status(self, generation, text):
         if self._closing or generation != self._generation:
@@ -6215,10 +6278,8 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         if self._closing or generation != self._generation or sync_id != self._sync_id:
             return
         pending, self._pending_messages = self._pending_messages, []
-        previously_seen = set(self.seen_message_ids)
-
         by_channel = {}
-        for message in pending:
+        for message in pending:                # live messages of the meantime: already announced
             channel_id = str(message.get("channel_id", ""))
             if channel_id:
                 by_channel.setdefault(channel_id, []).append(message)
@@ -6228,24 +6289,7 @@ class DiscordChannelMonitorWindow(EdgeResizeMixin, QWidget):
         self._history_ok = success
         self._loading_history = False
         self._rebuild_history(reuse=True)      # the start-up build used the same settings
-        favorites = set(self.get_alert_channel_ids())
-        for message in pending:                 # live Favorite messages buffered during the sync
-            if str(message.get("channel_id", "")) in favorites:
-                self.mark_unread(message)
-                self.favorite_popup(message)
         self.recover_missed_favorites()
-
-        # Buffered live messages that made it onto the list also get their pop-up.
-        watches = self.config.get("member_watches")
-        for message in pending:
-            message_id = message.get("id")
-            if message_id in previously_seen or str(message_id) not in self.seen_message_ids:
-                continue
-            previously_seen.add(message_id)
-            self.mark_unread(message)
-            self.bark_signal(message)
-            toast = custom_message_toast(dict(message, _accent=color_for_message(message, watches) or "#38BDF8"), self.names)
-            self.show_toast_popup(toast, self._et_time(message))
 
         if error:
             self._set_status_key("status.backfill_paused" if self._history_guard["reason"] else "status.backfill_pending")
@@ -6594,6 +6638,7 @@ def main():
 
     window = DiscordChannelMonitorWindow(defer_start=True)
     window.show()
+    QTimer.singleShot(10_000, lambda: full_speed(False))       # app_entry asked for it: the start is over
     # Keep the desktop / project shortcuts on the chosen icon (existing shortcuts only).
     update_shortcut_icons_async(current_icon_ico())
 

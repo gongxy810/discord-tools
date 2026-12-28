@@ -39,6 +39,29 @@ class TestLazyAudio(unittest.TestCase):
             factory.assert_called_once()
 
 
+class TestFullSpeed(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_switches_the_slow_mode_off_and_back_to_the_windows_default(self):
+        import ctypes
+        from win_power import PROCESS_POWER_THROTTLING, full_speed
+        kernel32 = ctypes.WinDLL("kernel32")
+
+        def state():
+            now = (ctypes.c_ulong * 3)(1, 0, 0)
+            self.assertTrue(kernel32.GetProcessInformation(ctypes.c_void_p(-1), PROCESS_POWER_THROTTLING,
+                                                           now, ctypes.sizeof(now)))
+            return now[1], now[2]
+        self.addCleanup(full_speed, False)
+        self.assertTrue(full_speed(True))
+        self.assertEqual(state(), (1, 0))            # decided by the app: not throttled
+        self.assertTrue(full_speed(False))
+        self.assertEqual(state(), (0, 0))            # decided by Windows again
+
+    def test_asked_for_before_the_slow_imports(self):
+        source = (ROOT / "app_entry.py").read_text(encoding="utf-8")
+        self.assertLess(source.index("full_speed(True)"), source.index("from ui_window import main"))
+
+
 class WindowCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

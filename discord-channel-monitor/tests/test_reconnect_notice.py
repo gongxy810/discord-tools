@@ -28,7 +28,7 @@ class TestReconnectNotice(WindowCase):
     def test_quick_reconnect_is_silent_but_catches_up(self):
         w = self.window()
         w._connection_status(w._generation, QUICK)
-        self.assertTrue(w._loading_history)                     # live messages wait for the catch-up
+        self.assertTrue(w._loading_history)                     # live messages are stored after the catch-up
         self.assertIsNotNone(w._fav_watermark)
         w._connection_status(w._generation, RESUMED)
         self.assertFalse(w._tray_drop_timer().isActive())

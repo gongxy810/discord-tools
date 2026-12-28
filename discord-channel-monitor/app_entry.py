@@ -65,5 +65,7 @@ if "--smoke-test" in sys.argv:
     assert sound_notifier.SoundNotifier().notify({}) is False      # offscreen: silent, no error
     print("SMOKE_OK: Qt, glass UI, message card, icon, blur fallback, options alert parser, favourite channels, signals, image thumbnails, languages zh/en/fr, 8 alert tones + per-row sounds, mentions / contracts / keyword rules")
 else:
+    from win_power import full_speed
+    full_speed(True)                 # before the slow imports; main() hands it back after the start
     from ui_window import main
     main()

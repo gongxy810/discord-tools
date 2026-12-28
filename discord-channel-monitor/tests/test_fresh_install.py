@@ -56,6 +56,12 @@ class TestFreshInstall(unittest.TestCase):
                          ("", "", [], []))
         self.assertNotRegex(json.dumps(cfg), re.compile(r"\d{15,}"))
 
+    def test_every_computer_installs_the_same_versions(self):
+        lines = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        packages = [line for line in lines if line.strip() and not line.startswith("#")]
+        self.assertTrue(packages)
+        self.assertEqual([p for p in packages if "==" not in p], [])
+
     def test_the_example_config_shows_the_same_look(self):
         example = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
         self.assertEqual({k: example.get(k) for k in ui.FRESH_INSTALL_SETTINGS}, ui.FRESH_INSTALL_SETTINGS)

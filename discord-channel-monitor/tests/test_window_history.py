@@ -3,7 +3,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from PyQt6.QtWidgets import QApplication
 
 import ui_window as ui
@@ -291,6 +291,97 @@ class TestWindowHistory(unittest.TestCase):
         self.assertEqual(len(self.window._pending_messages), 2)
         self.window._history_ready(self.window._generation, self.window._sync_id, True, '')
         self.assertEqual(sorted(c.message['id'] for c in self.group_cards()), [signal(1)['id'], signal(2)['id']])
+
+    def test_live_message_shows_at_once_during_the_catch_up(self):
+        w = self.window
+        w._loading_history = True
+        with patch.object(w, "show_toast_popup") as popup:
+            w.handle_incoming_signal(signal(5))
+            self.assertEqual([c.message["id"] for c in self.group_cards()], [signal(5)["id"]])
+            self.assertEqual((popup.call_count, w.unread_count), (1, 1))
+            self.assertEqual(w.history.visible("123"), [])          # stored later: the catch-up must not skip 1-4
+            w._rebuild_history()                                    # e.g. a filter changed meanwhile
+            self.assertEqual(len(self.group_cards()), 1)
+            w.history.save("123", [signal(3)])                      # the catch-up found an older one
+            w._history_ready(w._generation, w._sync_id, True, "")
+            self.assertEqual((popup.call_count, w.unread_count), (1, 1))          # announced once
+        ids = [w.signals_layout.itemAt(i).widget().message["id"] for i in range(2)]
+        self.assertEqual(ids, [signal(5)["id"], signal(3)["id"]])
+        self.assertEqual(len(w.history.visible("123")), 2)
+
+    def test_older_missed_message_does_not_replace_a_newer_pop_up(self):
+        w = self.window
+        w._fav_watermark = {"123": int(signal(1)["id"])}
+        w.history.save("123", [signal(2), signal(3)])
+        w._toasted_ids.add(signal(3)["id"])                     # came in live during the catch-up
+        with patch.object(w, "show_toast_popup") as popup, patch.object(w, "bark_push") as phone:
+            self.assertEqual([m["id"] for m in w.recover_missed_favorites()], [signal(2)["id"]])
+            popup.assert_not_called()
+            phone.assert_called_once()                          # still reaches the phone
+            self.assertEqual(w.unread_count, 1)
+            w._fav_watermark = {"123": int(signal(1)["id"])}
+            w._toasted_ids.clear()
+            w.recover_missed_favorites()
+            popup.assert_called_once()
+
+    def test_first_screen_at_once_then_the_older_cards_in_order(self):
+        w = self.window
+        w.history.save("123", [signal(i) for i in range(1, 80)])
+        order = []
+        with patch.object(w, "_connect", side_effect=lambda: order.append("connect")), \
+                patch.object(w, "FIRST_CARDS", 10), patch.object(w, "BACKLOG_STEP_MS", 1):
+            build = w._rebuild_history
+            with patch.object(w, "_rebuild_history", side_effect=lambda **k: (order.append("list"), build(**k))):
+                w.start_monitoring()
+            self.assertEqual(order, ["connect", "list"])
+            self.assertEqual(len(self.group_cards()), 10)
+            w.handle_incoming_signal(signal(90))                    # live, before the rest is there
+            w.handle_incoming_signal(signal(20))                    # already listed, still without a card
+            for _ in range(500):
+                if not w._card_backlog:
+                    break
+                self.app.processEvents()
+        ids = [int(w.signals_layout.itemAt(i).widget().message["id"]) for i in range(w.signals_layout.count() - 1)]
+        self.assertEqual(ids, [int(signal(i)["id"]) for i in [90, *range(79, 0, -1)]])
+
+    def test_quick_catch_up_does_not_build_the_rest_at_once(self):
+        w = self.window
+        w.history.save("123", [signal(i) for i in range(1, 80)])
+        with patch.object(w, "_connect"), patch.object(w, "FIRST_CARDS", 10), patch.object(w, "BACKLOG_STEP_MS", 1):
+            w.start_monitoring()
+            w.history.save("123", [signal(85)])                     # found by the catch-up
+            w._loading_history = True
+            w._history_ready(w._generation, w._sync_id, True, "")
+            self.assertLess(len(self.group_cards()), 20)
+            for _ in range(500):
+                if not w._card_backlog:
+                    break
+                self.app.processEvents()
+        ids = [int(w.signals_layout.itemAt(i).widget().message["id"]) for i in range(w.signals_layout.count() - 1)]
+        self.assertEqual(ids, [int(signal(i)["id"]) for i in [85, *range(79, 0, -1)]])
+
+    def test_clearing_or_closing_drops_the_unfinished_list(self):
+        w = self.window
+        w.history.save("123", [signal(i) for i in range(1, 60)])
+        w.start_monitoring()
+        self.assertTrue(w._card_backlog)
+        w.clear_messages()
+        self.assertEqual((w._card_backlog, self.group_cards()), ([], []))
+        w._card_backlog = [(signal(1), False)]
+        w._closing = True
+        w._build_backlog()
+        self.assertEqual(self.group_cards(), [])
+
+    def test_network_back_reaches_the_client(self):
+        w = self.window
+        online, offline = ui.QNetworkInformation.Reachability.Online, ui.QNetworkInformation.Reachability.Disconnected
+        w.dc_client = client = Mock()
+        w._reachability_changed(offline)
+        client.network_restored.assert_not_called()
+        w._reachability_changed(online)
+        client.network_restored.assert_called_once()
+        w.dc_client = None
+        w._reachability_changed(online)                             # halted or no token: nothing to wake
 
     def test_unconfigured_channels_and_members_are_ignored(self):
         other = signal(1)

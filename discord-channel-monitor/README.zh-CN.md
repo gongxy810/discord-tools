@@ -142,7 +142,7 @@
   - **强信号关键词**（默认 `ENTRY|TRIM|STOP|SL|TP|ALL OUT|BTO|STC|ema|support|suport|flip|resistance|resistence|reject|out|calls?|puts?|longs?|shorts?|iwm|spy|qqq|tsla|nvda|amzn|aapl|mu|enter|add|hold|candles?|lod|hod`）：卡片和弹窗加高亮边框。
   - **降噪关键词**（默认 `good morning|gm|recap`）：只显示为普通卡片，不弹窗（收藏频道也不弹常驻高亮窗）。同时命中时以降噪为准。正则写错时输入框变红，并暂按普通文字匹配。
 - **顶部快速筛选**：在主面板顶部输入 ticker 或关键词（如 `SPX`、`QQQ`）即可实时过滤卡片；点 **只看信号** 只显示开仓、减仓、止损/平仓等交易信号（以及命中强信号关键词的消息）。可与成员、服务器下拉框同时使用。
-- **断线提示与漏单补拉**：Discord Gateway 断开或重连时，标题下方显示醒目的橙色提示，托盘图标出现彩色小点，并弹出一次托盘通知。重连后程序照常补拉近期历史；断线期间每个收藏频道最多 3 条最新消息计为未读，最新的一条弹出常驻弹窗。所有消息按消息 ID 只处理一次。
+- **断线提示与漏单补拉**：Discord Gateway 断开或重连时，标题下方显示醒目的橙色提示，托盘图标出现彩色小点，并弹出一次托盘通知。重连后程序照常补拉近期历史；断线期间每个收藏频道最多 3 条最新消息计为未读，最新的一条弹出常驻弹窗。补拉期间收到的新消息会立即显示、弹窗和推送，不用等补拉完成。Discord 要求换线时立即重连；断网后，Windows 报告网络恢复就马上重连，不必等倒计时。所有消息按消息 ID 只处理一次。
 - **托盘图标**（右键）：**显示 / 隐藏主面板**、**清空所有悬浮弹窗**、**切换浅色 / 深色**、**全局静音**（与顶部喇叭按钮同步）、**打开配置目录**、**退出**。左键单击显示或隐藏主面板。
 
 ---
@@ -198,7 +198,7 @@ $s.WorkingDirectory = "$PWD"; $s.IconLocation = "$PWD\assets\app_icon.ico,0"; $s
 
 ### 首次启动的默认界面
 
-新下载的程序在没有本地配置文件时，会使用 `ui_window.py` 里的 `FRESH_INSTALL_SETTINGS`：英文、浅色主题、极光青蓝强调色、660 × 964 窗口、98% 不透明度（设置 →「窗口透明度」可在 20–100% 间调节）、靠右自动收起、静默时段预设为美东 08:00–17:00 但默认关闭、内置强提醒 / 降噪关键词、12 行空白成员监控、6 行空白收藏频道。`config.example.json` 中是同一套值。之后的修改保存在本机的 `~/.local/state/discord-channel-monitor/accounts/<account>/config.json`，不会进入仓库。Token、Bark Key、服务器 / 频道 / 成员 ID 需要自己填写。
+新下载的程序在没有本地配置文件时，会使用 `ui_window.py` 里的 `FRESH_INSTALL_SETTINGS`：英文、浅色主题、极光青蓝强调色、479 × 1032 窗口、98% 不透明度（设置 →「窗口透明度」可在 20–100% 间调节）、靠右自动收起、静默时段预设为美东 08:00–17:00 但默认关闭、内置强提醒 / 降噪关键词、12 行空白成员监控、6 行空白收藏频道。`config.example.json` 中是同一套值。之后的修改保存在本机的 `~/.local/state/discord-channel-monitor/accounts/<account>/config.json`，不会进入仓库。Token、Bark Key、服务器 / 频道 / 成员 ID 需要自己填写。
 
 ### 运行测试（可选）
 
