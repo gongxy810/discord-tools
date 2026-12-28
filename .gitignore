@@ -50,3 +50,6 @@ request-budget.json*
 *.sqlite-*
 *.db-*
 discord-monitor-backup-*/
+
+# Real IDs (messages, members, servers) stay on this PC
+*.local.json
