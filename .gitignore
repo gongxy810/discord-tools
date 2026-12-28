@@ -31,3 +31,22 @@ configs.generated.yml
 exported_*/
 .pytest_cache/
 .venv/
+
+# --- local monitor state: accounts, archives, logs, backups (lives in the user profile; never here) ---
+accounts/
+_legacy*/
+**/shared/discord_client.json
+discord_client.json
+active_account.json
+name_cache.json
+names.json
+request-budget.json*
+*.jsonl
+*.jsonl.*
+*.log.*
+*.bak
+*.broken
+*.tmp
+*.sqlite-*
+*.db-*
+discord-monitor-backup-*/
